@@ -46,7 +46,8 @@ export async function GET(req: NextRequest) {
     amount_paid: cap.amount,
   }).catch(() => null);
 
-  if (!order?.ok) return redirect('paypal_failed=1');
+  // Paiement capturé chez PayPal mais commande non créée : « paiement reçu », jamais « échec ».
+  if (!order?.ok) return redirect('paypal_pending=1');
   const qs = new URLSearchParams({
     paypal_paid: '1',
     ref: String(order.reference || ''),

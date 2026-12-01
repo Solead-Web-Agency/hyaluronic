@@ -32,14 +32,16 @@ type CartData = {
   grand_total_incl_tax: number;
   rpps_required: boolean;
   // Produits interdits dans le pays de livraison (règles par pays) : la commande sera refusée.
-  blocked_products: { id_product: number; name: string }[];
+  blocked_products: { id_product: number; name: string; reason?: 'country' | 'off_sale' }[];
   // Produits réservés aux pros : règle du pays de livraison ('pending' tant qu'aucune adresse).
   pro_rule: ProRule;
   pro_products: { id_product: number; name: string; quantity: number }[];
   pro_declared: boolean;
+  // Numéro de médecin (règle medical_id) enregistré sur ce panier, sinon le dernier saisi par le client.
+  pro_medical_number: string;
 };
 
-export type ProRule = 'none' | 'rpps' | 'declaration' | 'forbidden' | 'pending';
+export type ProRule = 'none' | 'rpps' | 'declaration' | 'forbidden' | 'pending' | 'medical_id';
 
 export type Customer = {
   id_customer: number;
@@ -56,10 +58,11 @@ function normalize(d: {
   id_cart?: number;
   products?: CartLine[];
   rpps_required?: boolean;
-  blocked_products?: { id_product: number; name: string }[];
+  blocked_products?: { id_product: number; name: string; reason?: 'country' | 'off_sale' }[];
   pro_rule?: ProRule;
   pro_products?: { id_product: number; name: string; quantity: number }[];
   pro_declared?: boolean;
+  pro_medical_number?: string;
   cart_token?: string;
   error?: string;
   totals?: {
@@ -82,6 +85,7 @@ function normalize(d: {
     pro_rule: d.pro_rule ?? 'none',
     pro_products: d.pro_products ?? [],
     pro_declared: d.pro_declared ?? false,
+    pro_medical_number: d.pro_medical_number ?? '',
   };
 }
 
@@ -128,6 +132,7 @@ const EMPTY_CART: CartData = {
   pro_rule: 'none',
   pro_products: [],
   pro_declared: false,
+  pro_medical_number: '',
 };
 
 const Ctx = createContext<StoreCtx | null>(null);

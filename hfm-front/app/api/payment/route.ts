@@ -38,6 +38,16 @@ export async function POST(req: NextRequest) {
   const cart = await bridgeGet('cart', { id_cart, id_customer: user.id_customer });
   const total = Number(cart?.totals?.total_incl_tax ?? cart?.totals?.products_incl_tax ?? 0);
   if (total <= 0) return NextResponse.json({ error: 'empty_cart' }, { status: 400, headers: NO_STORE });
+  // Panier contenant un produit retiré de la vente ou interdit dans le pays de livraison : aucun
+  // paiement n'est ouvert (contrôle côté serveur, le navigateur ne fait pas foi).
+  if (Array.isArray(cart?.blocked_products) && cart.blocked_products.length) {
+    return NextResponse.json({ error: 'cart_blocked' }, { status: 409, headers: NO_STORE });
+  }
+  // Numéro de médecin exigé (pays coché sur un produit du panier) : pas de paiement tant qu'il n'est
+  // pas enregistré avec la case « je suis médecin » (contrôle côté serveur).
+  if (cart?.pro_rule === 'medical_id' && !cart?.pro_declared) {
+    return NextResponse.json({ error: 'pro_medical_required' }, { status: 409, headers: NO_STORE });
+  }
   await recordProConsent(req.headers, id_cart, user.id_customer, locale);
 
   try {

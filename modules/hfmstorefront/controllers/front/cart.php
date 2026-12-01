@@ -51,6 +51,11 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
                 if (HfmCountryRules::isBlocked($idProduct, $this->effectiveCountry($cart))) {
                     return ['error' => 'blocked_country'] + $this->cartPayload($cart);
                 }
+                // Produit désactivé ou retiré de la vente en back-office : jamais ajouté, même si le
+                // visiteur a encore sa fiche ou une liste sous les yeux.
+                if (!$this->productOnSale($idProduct)) {
+                    return ['error' => 'out_of_stock'] + $this->cartPayload($cart);
+                }
                 // Refus si le produit est en rupture et que la vente hors stock n'est pas autorisée.
                 if (!$this->isProductOrderable($idProduct, $idAttribute)) {
                     return ['error' => 'out_of_stock'] + $this->cartPayload($cart);
@@ -60,6 +65,10 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
             case 'update': // qty = quantité absolue cible
                 $current = $this->productQty($cart, $idProduct, $idAttribute);
                 $delta = $qty - $current;
+                // On peut diminuer ou retirer un produit désactivé, pas en ajouter.
+                if ($delta > 0 && !$this->productOnSale($idProduct)) {
+                    return ['error' => 'out_of_stock'] + $this->cartPayload($cart);
+                }
                 if ($delta !== 0) {
                     $cart->updateQty(abs($delta), $idProduct, $idAttribute, false, $delta > 0 ? 'up' : 'down');
                 }
@@ -132,6 +141,11 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
         $cart->id_address_delivery = (int) Address::getFirstCustomerAddressId($idCustomer);
         $cart->id_address_invoice = $cart->id_address_delivery;
         Db::getInstance()->update('cart_product', ['id_address_delivery' => (int) $cart->id_address_delivery], 'id_cart = ' . (int) $cart->id);
+        // [30/11/2026] Le panier prend aussi la CLÉ du nouveau client (comme Cart::duplicate() du cœur).
+        // Sans ça il gardait celle de la fiche invitée : PaymentModule::validateOrder refusait ensuite
+        // la commande (« Secure key does not match ») APRÈS l'encaissement -> client débité, aucune
+        // commande (paniers 407956, 408593, 408445, 408702 entre le 20 et le 29/11).
+        $cart->secure_key = (string) $this->context->customer->secure_key;
         $cart->update();
     }
 
@@ -236,10 +250,41 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
         }
         foreach ($cart->getProducts() as $p) {
             if (HfmCountryRules::isBlocked((int) $p['id_product'], $idCountry)) {
-                $out[] = ['id_product' => (int) $p['id_product'], 'name' => (string) $p['name']];
+                $out[] = ['id_product' => (int) $p['id_product'], 'name' => (string) $p['name'], 'reason' => 'country'];
             }
         }
         return $out;
+    }
+
+    /**
+     * [30/11/2026] Produits du panier qui ne sont plus en vente (désactivés en back-office après avoir
+     * été ajoutés). Ils rejoignent la liste « blocked_products » : le site demande de les retirer, et
+     * ni la commande ni le paiement ne sont possibles tant qu'ils sont là.
+     */
+    protected function offSaleInCart(Cart $cart)
+    {
+        $out = [];
+        if (!Validate::isLoadedObject($cart)) {
+            return $out;
+        }
+        foreach ($cart->getProducts() as $p) {
+            if (!$this->productOnSale((int) $p['id_product'])) {
+                $out[] = ['id_product' => (int) $p['id_product'], 'name' => (string) $p['name'], 'reason' => 'off_sale'];
+            }
+        }
+        return $out;
+    }
+
+    /** Produits à retirer du panier avant de commander : retirés de la vente, puis interdits dans le pays. */
+    protected function unorderableInCart(Cart $cart)
+    {
+        $out = [];
+        foreach (array_merge($this->offSaleInCart($cart), $this->blockedInCart($cart)) as $row) {
+            if (!isset($out[$row['id_product']])) {
+                $out[$row['id_product']] = $row;
+            }
+        }
+        return array_values($out);
     }
 
     protected function productQty($cart, $idProduct, $idAttribute)
@@ -341,8 +386,11 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
             }
         }
 
-        $proProducts = HfmProRules::proProducts($cart);
-        $proRule = $proProducts ? HfmProRules::ruleForCart($cart) : HfmProRules::RULE_NONE;
+        // Règle « pro » du panier : pays de livraison + pays cochés produit par produit (numéro de médecin).
+        $proCart = HfmProRules::cartRule($cart);
+        $proProducts = $proCart['products'];
+        $proRule = $proCart['rule'];
+        $proMedical = $proRule === HfmProRules::RULE_MEDICAL ? HfmProRules::medicalForCart((int) $cart->id) : null;
 
         return [
             'id_cart' => (int) $cart->id,
@@ -358,9 +406,15 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
             'rpps_required' => $proRule === HfmProRules::RULE_RPPS,
             'pro_rule' => $proRule,
             'pro_products' => $proProducts,
-            'pro_declared' => $proRule === HfmProRules::RULE_DECLARATION && HfmProRules::declarationForCart((int) $cart->id) !== null,
-            // Produits du panier interdits dans le pays de livraison (la commande sera refusée).
-            'blocked_products' => $this->blockedInCart($cart),
+            'pro_declared' => ($proRule === HfmProRules::RULE_DECLARATION && HfmProRules::declarationForCart((int) $cart->id) !== null)
+                || ($proRule === HfmProRules::RULE_MEDICAL && $proMedical !== null),
+            // Numéro de médecin (règle medical_id) : celui enregistré sur ce panier, sinon le dernier saisi
+            // par ce client (pré-remplissage — la case « je suis médecin » reste à cocher à chaque commande).
+            'pro_medical_number' => $proRule !== HfmProRules::RULE_MEDICAL ? ''
+                : ($proMedical !== null ? (string) $proMedical['pro_number'] : HfmProRules::lastMedicalNumber((int) $cart->id_customer)),
+            // Produits du panier à retirer (la commande sera refusée) : interdits dans le pays de
+            // livraison (reason = country) ou retirés de la vente depuis leur ajout (reason = off_sale).
+            'blocked_products' => $this->unorderableInCart($cart),
             'nb_items' => (int) $cart->nbProducts(),
             'products' => $products,
             'totals' => $this->cartTotals($cart),

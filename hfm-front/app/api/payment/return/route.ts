@@ -53,7 +53,14 @@ export async function GET(req: NextRequest) {
     amount_paid: tx.amount,
   }).catch(() => null);
 
-  if (!order?.ok) return redirect('viva_failed=1');
+  // [30/11/2026] À ce stade le paiement est ENCAISSÉ (vérifié chez Viva). Si la commande n'a pas pu être
+  // créée, on n'affiche surtout pas « paiement non confirmé » : le client repaierait (panier 408593 :
+  // deux débits de 1 837,92 € à 6 minutes d'écart, le 28/11). On lui dit que son paiement est reçu ;
+  // le bridge alerte la boutique, et le webhook Viva réessaie de créer la commande.
+  if (!order?.ok) {
+    console.error(`[viva] paiement encaissé SANS commande : panier ${id_cart}, transaction ${t}, erreur ${order?.error ?? 'bridge injoignable'}`);
+    return redirect('viva_pending=1');
+  }
   const qs = new URLSearchParams({
     viva_paid: '1',
     ref: String(order.reference || ''),

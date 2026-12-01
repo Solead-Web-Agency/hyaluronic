@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
   const id_cart = m ? Number(m[1]) : 0;
   if (!id_cart) return NextResponse.json({ ok: true, ignored: 'no_cart' });
 
-  await bridgePost('checkout', {
+  const order = await bridgePost('checkout', {
     action: 'order',
     id_cart,
     paid: 1,
@@ -41,6 +41,13 @@ export async function POST(req: NextRequest) {
     transaction_id: String(transactionId),
     // Montant encaissé (EUR, cf. return/route.ts) -> garde-fou montant côté bridge.
     amount_paid: tx.amount,
-  });
+  }).catch(() => null);
+  // [30/11/2026] Paiement encaissé mais commande non créée : on répond en ERREUR pour que Viva renvoie
+  // la notification plus tard (avant, on répondait « ok » et l'échec passait inaperçu). Le bridge a
+  // déjà alerté la boutique ; une transaction déjà rattachée à une autre commande n'est pas rejouée.
+  if (!order?.ok && order?.error !== 'transaction_already_used') {
+    console.error(`[viva webhook] paiement encaissé SANS commande : panier ${id_cart}, transaction ${transactionId}, erreur ${order?.error ?? 'bridge injoignable'}`);
+    return NextResponse.json({ ok: false, error: order?.error ?? 'bridge_unreachable' }, { status: 500 });
+  }
   return NextResponse.json({ ok: true, event: eventTypeId || EVENT_SUCCESS });
 }

@@ -7,6 +7,7 @@ import { Link, useRouter } from '@/i18n/navigation';
 import { useStore } from '../../../store';
 import { canBuyStatus, comboStockStatus, fmt, type StockStatus } from '@/lib/cardModel';
 import { DeliveryPromise, StockStatusLine, TaxLine } from '../../../components/Availability';
+import { useVisitorCountry } from '@/lib/useVisitorCountry';
 import MobileBuyBar from './MobileBuyBar';
 import RelatedSections, { type RelatedView } from './RelatedSections';
 import ViewedProducts from '../../../components/ViewedProducts';
@@ -32,6 +33,9 @@ export type ProductView = {
   faq: { q: string; a: string }[];
   composition: { k: string; v: string }[];
   rpps_required: boolean;
+  // Pays (hors France) où ce produit exige un numéro de médecin à la commande, et pays à règle RPPS.
+  pro_medical_countries?: string[];
+  pro_rpps_countries?: string[];
   // Produit interdit à la vente dans le pays du visiteur (règles par pays).
   blocked_country?: boolean;
   reviews: ProductReviews | null;
@@ -178,6 +182,14 @@ export default function ProductDetail({ product, related }: { product: ProductVi
   // stock » globalement alors que la variante sélectionnée est épuisée).
   const status: StockStatus = combo ? comboStockStatus(combo) : product.availabilityState;
   const canBuy = !product.blocked_country && canBuyStatus(status);
+  // Mention « produit réservé » selon le pays du visiteur (demande du 30/11/2026) : « numéro RPPS »
+  // seulement en France et dans les DOM ; « numéro de médecin » dans les pays cochés sur le produit
+  // (grille, colonne « Soumis à RPPS hors FR ») ; mention neutre ailleurs ou tant que le pays est inconnu.
+  const visitorCountry = useVisitorCountry();
+  const rppsCountries = product.pro_rpps_countries ?? ['FR', 'GP', 'MQ', 'GF', 'RE', 'YT'];
+  const rppsHere = product.rpps_required && !!visitorCountry && rppsCountries.includes(visitorCountry);
+  const medicalHere = !!visitorCountry && (product.pro_medical_countries ?? []).includes(visitorCountry);
+  const proNoticeText = rppsHere ? t('rppsNotice') : medicalHere ? t('medicalNotice') : product.rpps_required ? t('proOnlyNotice') : null;
   const addCurrent = () => addToCart({ id: product.id, quantity: qty, id_product_attribute: comboId ?? undefined });
   // Amazon Pay depuis la fiche (demande client 21/10, interrupteur global comme l'ancien module) :
   // ajout au panier puis tunnel avec Amazon Pay présélectionné — les étapes adresse, transporteur
@@ -293,34 +305,10 @@ export default function ProductDetail({ product, related }: { product: ProductVi
             </div>
           ) : null}
 
-          {product.rpps_required ? (
+          {proNoticeText ? (
             <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', marginTop: '16px', padding: '12px 14px', background: 'rgba(168,80,58,.08)', border: '1px solid rgba(168,80,58,.22)', borderRadius: '8px' }}>
               <span style={{ color: '#A8503A', fontSize: '15px', lineHeight: 1.3, flex: 'none' }} aria-hidden="true">⚕</span>
-              <span style={{ fontSize: '13px', lineHeight: 1.5, color: '#A8503A', fontWeight: 500 }}>{t('rppsNotice')}</span>
-            </div>
-          ) : null}
-
-          {/* Partage social (parité ancien site : facebook / twitter / pinterest). Liens simples,
-              sans SDK tiers -> aucun script externe, aucun cookie, rien à consentir. */}
-          {product.canonicalUrl ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '18px' }}>
-              <span style={{ fontSize: '12.5px', color: '#8A8170' }}>{t('share')}</span>
-              {([
-                ['Facebook', `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(product.canonicalUrl)}`],
-                ['X', `https://twitter.com/intent/tweet?url=${encodeURIComponent(product.canonicalUrl)}&text=${encodeURIComponent(product.name)}`],
-                ['Pinterest', `https://pinterest.com/pin/create/button/?url=${encodeURIComponent(product.canonicalUrl)}&description=${encodeURIComponent(product.name)}${product.images[0] ? `&media=${encodeURIComponent(product.images[0])}` : ''}`],
-              ] as const).map(([label, href]) => (
-                <a
-                  key={label}
-                  href={href}
-                  target="_blank"
-                  rel="noopener noreferrer nofollow"
-                  aria-label={`${t('share')} ${label}`}
-                  style={{ fontSize: '12.5px', fontWeight: 600, color: '#5E6152', textDecoration: 'none', border: '1px solid #E2DECF', borderRadius: '999px', padding: '5px 12px', background: '#fff' }}
-                >
-                  {label}
-                </a>
-              ))}
+              <span style={{ fontSize: '13px', lineHeight: 1.5, color: '#A8503A', fontWeight: 500 }}>{proNoticeText}</span>
             </div>
           ) : null}
 

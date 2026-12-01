@@ -9,6 +9,7 @@ import { Link } from '@/i18n/navigation';
 import { useStore } from '../../store';
 import AddressForm, { type Address, prettyCountry } from '../../components/AddressForm';
 import { useCountryNames } from '@/lib/useCountries';
+import { useVisitorCountry } from '@/lib/useVisitorCountry';
 import { idLangFor } from '@/lib/i18n-config';
 
 const inputStyle: React.CSSProperties = {
@@ -133,6 +134,10 @@ export default function AccountClient() {
   const [rProfession, setRProfession] = useState('');
   const [rCompany, setRCompany] = useState('');
   const [rRpps, setRRpps] = useState('');
+  // Champ « N° RPPS / ADELI » de l'inscription : proposé seulement aux visiteurs de France et des DOM
+  // (demande du 30/11/2026 : jamais le mot « RPPS » hors de France).
+  const visitorCountry = useVisitorCountry();
+  const showRppsField = ['FR', 'GP', 'MQ', 'GF', 'RE', 'YT'].includes(visitorCountry);
   const [rSiret, setRSiret] = useState('');
   const [rNewsletter, setRNewsletter] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -372,11 +377,13 @@ export default function AccountClient() {
                 <input id="reg-siret" inputMode="numeric" autoComplete="off" value={rSiret} onChange={(e) => setRSiret(e.target.value)} placeholder={t('siretPlaceholder')} style={inputStyle} />
                 <span style={{ display: 'block', fontSize: '12px', color: '#8A8170', marginTop: '6px', lineHeight: 1.45 }}>{t('siretHelp')}</span>
               </div>
+              {showRppsField ? (
               <div>
                 <label htmlFor="reg-rpps" style={labelStyle}>{t('rpps')}</label>
                 <input id="reg-rpps" inputMode="numeric" autoComplete="off" value={rRpps} onChange={(e) => setRRpps(e.target.value)} placeholder={t('rppsPlaceholder')} style={inputStyle} />
                 <span style={{ display: 'block', fontSize: '12px', color: '#8A8170', marginTop: '6px', lineHeight: 1.45 }}>{t('rppsHelp')}</span>
               </div>
+              ) : null}
               <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', fontSize: '13px', color: '#55606F', lineHeight: 1.45, cursor: 'pointer' }}>
                 <input type="checkbox" checked={rNewsletter} onChange={(e) => setRNewsletter(e.target.checked)} style={{ marginTop: '2px', flex: 'none', width: '16px', height: '16px', accentColor: '#5E8E1F' }} />
                 <span>{t('newsletterOptIn')}</span>

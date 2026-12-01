@@ -383,6 +383,17 @@ class DGridTools
                 'search' => false,
                 'validate' => ''
             ),
+            // [HFM 30/11/2026] Pays (hors France) où le produit exige un numéro de médecin à la commande :
+            // liste à choix multiple, enregistrée dans hfm_product_pro_country (module hfmstorefront).
+            'rpps_countries' => array(
+                'title' => 'Soumis à RPPS hors FR',
+                'align' => 'center rpps-countries',
+                'type' => 'hfm_countries',
+                'orderby' => false,
+                'remove_onclick' => true,
+                'search' => false,
+                'validate' => ''
+            ),
             'available_for_order' => array(
                 'title' => 'Available for order',
                 'active' => 'status2',
@@ -536,6 +547,7 @@ class DGridTools
             'id_product',
             'name',
             'rpps', // [HFM] toujours visible
+            'rpps_countries', // [HFM] toujours visible
         );
     }
 
@@ -589,6 +601,7 @@ class DGridTools
             'date_upd' => 'Date update',
             'visibility' => 'Visibility',
             'rpps' => 'Soumis à RPPS',
+            'rpps_countries' => 'Pays (hors France) où un numéro de médecin est exigé à la commande',
         );
         return $hints[$name];
     }

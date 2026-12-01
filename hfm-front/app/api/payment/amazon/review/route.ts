@@ -24,6 +24,15 @@ export async function GET(req: NextRequest) {
   const cart = await bridgeGet('cart', { id_cart, id_customer: user.id_customer }).catch(() => null);
   const total = Number(cart?.totals?.total_incl_tax ?? cart?.totals?.products_incl_tax ?? 0);
   if (total <= 0) return fail();
+  // Produit retiré de la vente ou interdit dans le pays de livraison : aucun paiement n'est ouvert.
+  if (Array.isArray(cart?.blocked_products) && cart.blocked_products.length) {
+    return NextResponse.redirect(`${BASE}/${lang}/checkout`, { status: 303 });
+  }
+  // Numéro de médecin exigé (pays coché sur un produit du panier) : pas de paiement tant qu'il n'est
+  // pas enregistré avec la case « je suis médecin » (contrôle côté serveur).
+  if (cart?.pro_rule === 'medical_id' && !cart?.pro_declared) {
+    return NextResponse.redirect(`${BASE}/${lang}/checkout`, { status: 303 });
+  }
   await recordProConsent(req.headers, id_cart, user.id_customer, lang);
 
   const resultUrl = `${BASE}/api/payment/amazon/return?cart=${id_cart}&lang=${lang}`;

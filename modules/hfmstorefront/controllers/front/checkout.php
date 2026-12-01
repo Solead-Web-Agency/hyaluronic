@@ -38,6 +38,8 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
                 return $this->voucher();
             case 'pro-declaration':
                 return $this->proDeclaration();
+            case 'pro-medical':
+                return $this->proMedical();
             case 'pro-consent':
                 return $this->proConsent();
             case 'gls-relay':
@@ -211,8 +213,9 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
     protected function proConsent()
     {
         $cart = $this->loadCart();
-        $rule = HfmProRules::proProducts($cart) ? HfmProRules::ruleForCart($cart) : HfmProRules::RULE_NONE;
-        if ($rule === HfmProRules::RULE_NONE || $rule === HfmProRules::RULE_DECLARATION || $rule === HfmProRules::RULE_FORBIDDEN) {
+        $rule = HfmProRules::cartRule($cart)['rule'];
+        if ($rule === HfmProRules::RULE_NONE || $rule === HfmProRules::RULE_DECLARATION || $rule === HfmProRules::RULE_FORBIDDEN
+            || $rule === HfmProRules::RULE_MEDICAL) {
             return ['ok' => true, 'skipped' => $rule];
         }
         HfmProRules::saveConsent($cart, $rule, (string) $this->in('client_ip'), (string) $this->in('locale'));
@@ -227,7 +230,7 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
     protected function proDeclaration()
     {
         $cart = $this->loadCart();
-        if (HfmProRules::ruleForCart($cart) !== HfmProRules::RULE_DECLARATION || !HfmProRules::proProducts($cart)) {
+        if (HfmProRules::cartRule($cart)['rule'] !== HfmProRules::RULE_DECLARATION) {
             return ['error' => 'declaration_not_applicable'];
         }
         if ((int) $this->in('double_validation') !== 1) {
@@ -242,6 +245,35 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             'text' => $this->in('declaration_text'),
         ]);
         return ['ok' => true];
+    }
+
+    /**
+     * [30/11/2026] Numéro de médecin (pays cochés sur le produit dans la grille, hors France) : numéro
+     * OBLIGATOIRE mais non vérifié + case « je suis médecin » OBLIGATOIRE. Enregistré sur le panier,
+     * avec l'IP (posée par la route serveur du front) et la langue, puis rattaché à la commande.
+     * attested = 0 : le client a décoché la case -> l'enregistrement du panier est retiré.
+     */
+    protected function proMedical()
+    {
+        $cart = $this->loadCart();
+        if (HfmProRules::cartRule($cart)['rule'] !== HfmProRules::RULE_MEDICAL) {
+            return ['error' => 'medical_not_applicable'];
+        }
+        if ((int) $this->in('attested') !== 1) {
+            HfmProRules::clearMedical($cart);
+            return ['ok' => true, 'cleared' => true];
+        }
+        $number = trim(strip_tags((string) $this->in('pro_number')));
+        if (Tools::strlen($number) < 3 || Tools::strlen($number) > 64) {
+            return ['error' => 'medical_number_required'];
+        }
+        HfmProRules::saveMedical($cart, [
+            'pro_number' => $number,
+            'ip' => $this->in('client_ip'),
+            'lang' => $this->in('locale'),
+            'text' => $this->in('declaration_text'),
+        ]);
+        return ['ok' => true, 'pro_number' => $number];
     }
 
     /** Points relais GLS proches de l'adresse de livraison (ou du code postal / de la ville saisis). */
@@ -301,6 +333,147 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         }
     }
 
+    /**
+     * [30/11/2026] Paiement ENCAISSÉ chez le prestataire mais commande NON créée : c'est un incident, pas
+     * une erreur ordinaire. Avant, le bridge répondait « order_failed » sans prévenir personne : les cas
+     * du 20 au 29/11 ont été trouvés à la main dans le tableau de bord Viva, jusqu'à 36 h après.
+     * Journal à chaque appel, et e-mail détaillé à la boutique UNE fois par panier et par
+     * transaction (le retour navigateur et le webhook échouent tous les deux).
+     */
+    protected function alertPaidWithoutOrder(Cart $cart, $error, $detail = '')
+    {
+        try {
+            $tx = trim((string) $this->in('transaction_id'));
+            $marker = 'HFM ALERTE paiement encaissé sans commande cart=' . (int) $cart->id . ' tx=' . $tx;
+            $already = (bool) Db::getInstance()->getValue(
+                'SELECT 1 FROM `' . _DB_PREFIX_ . 'log` WHERE message LIKE \'' . pSQL($marker) . '%\' AND date_add >= DATE_SUB(NOW(), INTERVAL 1 DAY)',
+                false
+            );
+            $paid = (string) $this->in('amount_paid');
+            $method = (string) $this->in('payment_method', 'paiement en ligne');
+            // Sévérité 3 : PrestaShop envoie déjà un e-mail générique par ligne de sévérité 4 (PS_LOGS_BY_EMAIL) ;
+            // le retour, le webhook et ses nouveaux essais en produiraient une rafale. L'alerte détaillée suffit.
+            PrestaShopLogger::addLog($marker . ' montant=' . $paid . ' erreur=' . $error . ' : ' . $detail, 3, null, 'Cart', (int) $cart->id, true);
+            if ($already) {
+                return;
+            }
+            $to = (string) Configuration::get('PS_SHOP_EMAIL');
+            if ($to === '') {
+                return;
+            }
+            $customer = new Customer((int) $cart->id_customer);
+            $who = Validate::isLoadedObject($customer)
+                ? trim($customer->firstname . ' ' . $customer->lastname) . ' — ' . $customer->email . ' (client n° ' . (int) $customer->id . ')'
+                : 'inconnu';
+            $total = '';
+            try {
+                $total = number_format((float) $cart->getOrderTotal(true, Cart::BOTH), 2, ',', ' ') . ' €';
+            } catch (\Throwable $e) {
+                $total = 'non calculable';
+            }
+            $message = "Un paiement a été ENCAISSÉ mais la commande n'a pas pu être créée.\n\n"
+                . 'Panier : n° ' . (int) $cart->id . "\n"
+                . 'Client : ' . $who . "\n"
+                . 'Moyen de paiement : ' . $method . "\n"
+                . 'Transaction : ' . $tx . "\n"
+                . 'Montant encaissé : ' . ($paid !== '' ? number_format((float) $paid, 2, ',', ' ') . ' €' : 'non communiqué') . "\n"
+                . 'Total du panier : ' . $total . "\n"
+                . 'Erreur : ' . $error . ($detail !== '' ? ' — ' . $detail : '') . "\n\n"
+                . "Le site a indiqué au client que son paiement est bien reçu et qu'il ne doit pas payer une seconde fois.\n"
+                . "À faire : créer la commande depuis le back-office à partir de ce panier, ou rembourser le client.";
+            Mail::Send(
+                (int) Configuration::get('PS_LANG_DEFAULT'),
+                'contact',
+                'ALERTE : paiement encaissé sans commande (panier n° ' . (int) $cart->id . ') [no_sync]',
+                ['{email}' => $to, '{message}' => Tools::nl2br(htmlspecialchars($message, ENT_QUOTES, 'UTF-8')), '{order_name}' => '-', '{attached_file}' => ''],
+                $to,
+                null,
+                null,
+                null,
+                null,
+                null,
+                _PS_MAIL_DIR_,
+                false,
+                (int) $this->context->shop->id
+            );
+        } catch (\Throwable $e) {
+            try {
+                PrestaShopLogger::addLog('HFM checkout: alerte « paiement sans commande » non envoyée (cart=' . (int) $cart->id . ') : ' . $e->getMessage(), 3);
+            } catch (\Throwable $e2) {
+                // rien de plus à faire
+            }
+        }
+    }
+
+    /** Professions de l'Annuaire Santé admises pour les produits soumis à RPPS (décision client du 26/11/2026). */
+    protected function allowedRppsProfessions()
+    {
+        $raw = (string) Configuration::get('HFM_RPPS_PROFESSIONS');
+        if (trim($raw) === '') {
+            $raw = 'Médecin,Chirurgien-Dentiste,Pharmacien';
+        }
+        return array_values(array_filter(array_map('trim', explode(',', $raw))));
+    }
+
+    /**
+     * [30/11/2026] Contrôle du RPPS au moment de la commande : numéro toujours présent dans l'Annuaire
+     * Santé ? profession admise ? Sinon : journal + e-mail à la boutique (une fois par commande).
+     * Un ADELI (9 chiffres) ou une attestation sans numéro ne sont pas vérifiables : rien n'est envoyé.
+     */
+    /** Problème détecté sur un RPPS (texte), ou chaîne vide s'il est en règle ou non vérifiable. */
+    protected function rppsProblem($rpps)
+    {
+        $rpps = preg_replace('/\s+/', '', (string) $rpps);
+        if (!preg_match('/^\d{11}$/', $rpps) || !$this->rppsRegistryTableExists()) {
+            return '';
+        }
+        $info = $this->rppsRegistryInfo($rpps);
+        if (!$info) {
+            return "Le numéro RPPS $rpps n'a PAS été trouvé dans l'Annuaire Santé (praticien radié, ou numéro erroné).";
+        }
+        if (!in_array(trim((string) $info['profession']), $this->allowedRppsProfessions(), true)) {
+            return "Le numéro RPPS $rpps est celui d'un(e) « " . trim((string) $info['profession']) . ' » (' . trim($info['prenom'] . ' ' . $info['nom'])
+                . '), profession non admise pour les produits soumis à RPPS.';
+        }
+        return '';
+    }
+
+    protected function recheckRppsForOrder(Order $order, Customer $customer, $rpps)
+    {
+        try {
+            $problem = $this->rppsProblem($rpps);
+            if ($problem === '') {
+                return;
+            }
+            PrestaShopLogger::addLog('HFM RPPS: à vérifier, commande ' . (int) $order->id . ' — ' . $problem, 2, null, 'Order', (int) $order->id, true);
+            $to = (string) Configuration::get('PS_SHOP_EMAIL');
+            if ($to === '') {
+                return;
+            }
+            $message = 'Commande ' . $order->reference . ' (n° ' . (int) $order->id . ") : RPPS à vérifier avant expédition.\n\n"
+                . $problem . "\n\n"
+                . 'Client : ' . trim($customer->firstname . ' ' . $customer->lastname) . ' — ' . $customer->email . ' (client n° ' . (int) $customer->id . ")\n\n"
+                . "La commande n'a pas été bloquée. Le détail est dans le bloc « Déclaration professionnelle » de la fiche commande, où le numéro peut être corrigé.";
+            Mail::Send(
+                (int) Configuration::get('PS_LANG_DEFAULT'),
+                'contact',
+                'RPPS à vérifier : commande ' . $order->reference . ' [no_sync]',
+                ['{email}' => $to, '{message}' => Tools::nl2br(htmlspecialchars($message, ENT_QUOTES, 'UTF-8')), '{order_name}' => (string) $order->reference, '{attached_file}' => ''],
+                $to,
+                null,
+                null,
+                null,
+                null,
+                null,
+                _PS_MAIL_DIR_,
+                false,
+                (int) $this->context->shop->id
+            );
+        } catch (\Throwable $e) {
+            // jamais bloquant pour la commande
+        }
+    }
+
     protected function createOrderLocked()
     {
         // Chemin PSP ENCAISSÉ (retours/webhook Viva/PayPal/Amazon) : identifié par `paid==1` ET un
@@ -313,6 +486,10 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         $isPaidPsp = ((int) $this->in('paid') === 1 && trim((string) $this->in('transaction_id')) !== '');
         $cart = $this->loadCart(!$isPaidPsp);
         if (!$cart->id_customer || !$cart->id_address_delivery || !$cart->id_carrier) {
+            if ($isPaidPsp) {
+                $this->alertPaidWithoutOrder($cart, 'cart_incomplete', 'client, adresse ou transporteur manquant sur le panier');
+                return ['error' => 'cart_incomplete', 'detail' => 'client, adresse et transporteur requis', '__http' => 500];
+            }
             return ['error' => 'cart_incomplete', 'detail' => 'client, adresse et transporteur requis'];
         }
         // Produits interdits à la vente dans le pays de livraison (blockproductsbycountry).
@@ -322,6 +499,17 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             foreach ($cart->getProducts() as $p) {
                 if (HfmCountryRules::isBlocked((int) $p['id_product'], $deliveryCountry)) {
                     return ['error' => 'blocked_country', 'detail' => (string) $p['name']];
+                }
+                // [30/11/2026] Produit désactivé / retiré de la vente depuis son ajout au panier.
+                if (!$this->productOnSale((int) $p['id_product'])) {
+                    return ['error' => 'blocked_country', 'detail' => (string) $p['name']];
+                }
+            }
+        } else {
+            // Commande déjà encaissée : jamais refusée, mais signalée si un produit n'est plus en vente.
+            foreach ($cart->getProducts() as $p) {
+                if (!$this->productOnSale((int) $p['id_product'])) {
+                    PrestaShopLogger::addLog('HFM checkout: commande encaissée contenant un produit désactivé (' . (int) $p['id_product'] . ' ' . $p['name'] . '), cart=' . (int) $cart->id, 3, null, 'Cart', (int) $cart->id, true);
                 }
             }
         }
@@ -341,11 +529,16 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         }
 
         // Produits réservés aux pros : règle du pays de livraison (lib/pro_rules.php).
-        $proRule = HfmProRules::proProducts($cart) ? HfmProRules::ruleForCart($cart) : HfmProRules::RULE_NONE;
-        if ($proRule === HfmProRules::RULE_FORBIDDEN || $proRule === HfmProRules::RULE_DECLARATION) {
-            $missing = $proRule === HfmProRules::RULE_FORBIDDEN
-                ? 'pro_forbidden'
-                : (HfmProRules::declarationForCart((int) $cart->id) === null ? 'pro_declaration_required' : '');
+        $proRule = HfmProRules::cartRule($cart)['rule'];
+        if ($proRule === HfmProRules::RULE_FORBIDDEN || $proRule === HfmProRules::RULE_DECLARATION || $proRule === HfmProRules::RULE_MEDICAL) {
+            if ($proRule === HfmProRules::RULE_FORBIDDEN) {
+                $missing = 'pro_forbidden';
+            } elseif ($proRule === HfmProRules::RULE_MEDICAL) {
+                // Numéro de médecin + case cochée, enregistrés par l'action pro-medical.
+                $missing = HfmProRules::medicalForCart((int) $cart->id) === null ? 'pro_medical_required' : '';
+            } else {
+                $missing = HfmProRules::declarationForCart((int) $cart->id) === null ? 'pro_declaration_required' : '';
+            }
             if ($missing !== '') {
                 // Jamais de refus sur une commande déjà encaissée : tracée pour contrôle en BO.
                 if (!$isPaidPsp) {
@@ -374,7 +567,13 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             // Exigence satisfaite par un RPPS valide OU une attestation pro (la validité réelle
             // est confirmée en back-office via la bannière/annotation de commande).
             if (!$this->proRequirementMet($idCust)) {
-                return ['error' => 'rpps_required', 'detail' => 'numéro RPPS (11 chiffres) ou ADELI (9 chiffres) ou attestation professionnelle requis'];
+                // [30/11/2026] Comme pour les autres contrôles : jamais de refus sur une commande DÉJÀ
+                // encaissée (sinon : client débité, aucune commande). Elle est créée et tracée ; le bloc
+                // « Déclaration professionnelle » du back-office montre qu'aucun RPPS n'est enregistré.
+                if (!$isPaidPsp) {
+                    return ['error' => 'rpps_required', 'detail' => 'numéro RPPS (11 chiffres) ou ADELI (9 chiffres) ou attestation professionnelle requis'];
+                }
+                PrestaShopLogger::addLog('HFM checkout: commande encaissée sans RPPS ni attestation, cart=' . (int) $cart->id, 2);
             }
         }
         // Idempotence : si une commande existe déjà pour ce panier (ex. retour + webhook), on la renvoie.
@@ -418,6 +617,10 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             }
         }
         if (!$paymentModule || !($paymentModule instanceof PaymentModule)) {
+            if ($isPaidPsp) {
+                $this->alertPaidWithoutOrder($cart, 'no_payment_module', 'passerelle de paiement indisponible');
+                return ['error' => 'no_payment_module', 'detail' => 'passerelle de paiement indisponible', '__http' => 500];
+            }
             return ['error' => 'no_payment_module', 'detail' => 'passerelle de paiement indisponible'];
         }
         $total = (float) $cart->getOrderTotal(true, Cart::BOTH);
@@ -452,6 +655,16 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             $orderState = $offline['state'];
             $mailVars = $offline['mail_vars'];
         }
+        // [30/11/2026] Garde-fou : la clé du panier doit être celle de SON client. validateOrder la compare
+        // à la clé passée en paramètre et refuse la commande sinon. Elle pouvait diverger quand le panier
+        // avait changé de client (début en invité puis connexion). On réaligne : $customer vient déjà de
+        // $cart->id_customer, et l'appartenance du panier est contrôlée en amont (loadCart, vérification
+        // du paiement chez le prestataire). Couvre aussi les paniers déjà ouverts dans cet état.
+        if (Validate::isLoadedObject($customer) && (string) $cart->secure_key !== (string) $customer->secure_key) {
+            PrestaShopLogger::addLog('HFM checkout: clé du panier réalignée sur son client avant commande (cart=' . (int) $cart->id . ', client=' . (int) $customer->id . ')', 2, null, 'Cart', (int) $cart->id, true);
+            Db::getInstance()->update('cart', ['secure_key' => pSQL((string) $customer->secure_key)], 'id_cart = ' . (int) $cart->id);
+            $cart->secure_key = (string) $customer->secure_key;
+        }
         try {
             $paymentModule->validateOrder(
                 (int) $cart->id,
@@ -469,6 +682,11 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             // création de la commande : elle existe alors bel et bien. On ne renvoie pas d'erreur au
             // client dans ce cas (il repaierait / recommanderait), on journalise.
             if (!(int) Order::getIdByCartId((int) $cart->id)) {
+                // Paiement DÉJÀ ENCAISSÉ et aucune commande : incident, l'équipe est alertée.
+                if ($isPaidPsp) {
+                    $this->alertPaidWithoutOrder($cart, 'order_failed', $e->getMessage());
+                    return ['error' => 'order_failed', 'detail' => $e->getMessage(), '__http' => 500];
+                }
                 return ['error' => 'order_failed', 'detail' => $e->getMessage()];
             }
             PrestaShopLogger::addLog('HFM checkout: erreur après création de la commande (cart=' . (int) $cart->id . ') : ' . $e->getMessage(), 3);
@@ -497,6 +715,12 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         if ($proRule !== HfmProRules::RULE_NONE) {
             HfmProRules::recordForOrder($cart, $idOrder, $proRule, $orderRpps, ['ip' => $this->in('client_ip'), 'lang' => $this->in('locale')]);
         }
+        // [30/11/2026] Le RPPS est REVÉRIFIÉ dans l'Annuaire Santé à chaque commande, même s'il vient du
+        // compte ou d'une commande précédente (demande client : praticien radié entre-temps). La commande
+        // n'est pas bloquée : la boutique est alertée et contrôle avant d'expédier.
+        if ($proRule === HfmProRules::RULE_RPPS && Validate::isLoadedObject($order)) {
+            $this->recheckRppsForOrder($order, $customer, $orderRpps !== '' ? $orderRpps : $this->getCustomerRpps((int) $customer->id));
+        }
 
         // Rattachement "pro" (RPPS / attestation / justificatif) :
         //  - CLIENT CONNECTÉ : reste sur son compte (réutilisable d'une commande à l'autre) ;
@@ -508,6 +732,33 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
                 $this->setOrderProDoc($idOrder, $d['rpps'], (int) $d['attestation'], $d['pro_doc']);
                 $this->deleteCustomerProRow((int) $customer->id);
                 // (La mémorisation PAR EMAIL est conservée : prochaine commande même email = sans friction.)
+            }
+        }
+
+        // [30/11/2026] Fiches clients en double (lib/customer_merge.php). La commande vient d'être créée :
+        //  - une fiche masquée lors d'une fusion précédente qui repasse commande redevient visible ;
+        //  - commande passée en invité alors qu'un COMPTE existe avec le même e-mail ET le même nom :
+        //    commande, panier et adresses sont rattachés au compte, la fiche invitée est masquée.
+        // Jamais bloquant : la commande existe déjà.
+        try {
+            if ((int) $customer->deleted === 1) {
+                Db::getInstance()->update('customer', ['deleted' => 0], 'id_customer = ' . (int) $customer->id);
+            }
+            if ($customer->is_guest) {
+                require_once _PS_MODULE_DIR_ . 'hfmstorefront/lib/customer_merge.php';
+                $idAccount = HfmCustomerMerge::accountIdForEmail($customer->email);
+                if ($idAccount && HfmCustomerMerge::planOne((int) $customer->id, $idAccount, 'commande')) {
+                    $merge = HfmCustomerMerge::execute(false, (int) $customer->id);
+                    if (empty($merge['applique'])) {
+                        PrestaShopLogger::addLog('HFM fusion client: échec pour la fiche ' . (int) $customer->id . ' (commande ' . $idOrder . ') : ' . (isset($merge['erreur']) ? $merge['erreur'] : 'restes'), 2);
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            try {
+                PrestaShopLogger::addLog('HFM fusion client: erreur (commande ' . $idOrder . ') : ' . $e->getMessage(), 2);
+            } catch (\Throwable $e2) {
+                // rien de plus
             }
         }
 

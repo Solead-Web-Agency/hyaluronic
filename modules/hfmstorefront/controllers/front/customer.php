@@ -190,6 +190,11 @@ class HfmstorefrontCustomerModuleFrontController extends HfmStorefrontApiControl
         $customer->passwd = $this->hashPassword($password);
         $customer->firstname = (string) $this->in('firstname', 'Client');
         $customer->lastname = (string) $this->in('lastname', 'Client');
+        // [30/11/2026] Prénom ou nom refusé par PrestaShop (chiffres, caractères spéciaux) : réponse
+        // explicite au lieu d'une exception -> « server_error » (2 cas le 28/11).
+        if (!Validate::isName($customer->firstname) || !Validate::isName($customer->lastname)) {
+            return ['error' => 'invalid_name'];
+        }
         $customer->id_lang = (int) ($this->in('id_lang') ?: $this->context->language->id);
         $customer->id_shop = (int) $this->context->shop->id;
         $customer->id_shop_group = (int) $this->context->shop->id_shop_group;
@@ -221,6 +226,16 @@ class HfmstorefrontCustomerModuleFrontController extends HfmStorefrontApiControl
     }
 
     /** Création d'un client INVITÉ (commande sans compte) : pas de mot de passe à choisir. */
+    /** Nom d'adresse acceptable par PrestaShop : 32 caractères au plus, jamais vide. */
+    protected function cleanAlias($alias)
+    {
+        $alias = trim(preg_replace('/\s+/u', ' ', (string) $alias));
+        if (Tools::strlen($alias) > 32) {
+            $alias = trim(Tools::substr($alias, 0, 32));
+        }
+        return $alias !== '' ? $alias : 'Mon adresse';
+    }
+
     protected function registerGuest()
     {
         $email = (string) $this->in('email');
@@ -509,7 +524,9 @@ class HfmstorefrontCustomerModuleFrontController extends HfmStorefrontApiControl
         }
         $address = new Address();
         $address->id_customer = $idCustomer;
-        $address->alias = (string) $this->in('alias', 'Mon adresse');
+        // [30/11/2026] Nom de l'adresse limité à 32 caractères par PrestaShop : un nom plus long faisait
+        // échouer TOUTE l'adresse avec une erreur générique (un client a réessayé 8 fois le 26/11).
+        $address->alias = $this->cleanAlias((string) $this->in('alias', 'Mon adresse'));
         $address->firstname = (string) $this->in('firstname', $customer->firstname);
         $address->lastname = (string) $this->in('lastname', $customer->lastname);
         $address->address1 = (string) $this->in('address1');
@@ -577,7 +594,7 @@ class HfmstorefrontCustomerModuleFrontController extends HfmStorefrontApiControl
         $used = (bool) $old->isUsed();
         $address = $used ? new Address() : $old;
         $address->id_customer = $idCustomer;
-        $address->alias = (string) $this->in('alias', $old->alias ?: 'Mon adresse');
+        $address->alias = $this->cleanAlias((string) $this->in('alias', $old->alias ?: 'Mon adresse'));
         $address->firstname = (string) $this->in('firstname', $old->firstname);
         $address->lastname = (string) $this->in('lastname', $old->lastname);
         $address->address1 = (string) $this->in('address1', $old->address1);

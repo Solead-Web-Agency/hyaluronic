@@ -134,6 +134,7 @@ export default function CheckoutClient() {
   const { cart, customer, authReady, refreshCart, guestCheckout, updateLine, removeLine } = useStore();
   const router = useRouter();
   const t = useTranslations('checkout');
+  const tCart = useTranslations('cart');
   const tc = useTranslations('common');
   const locale = useLocale();
 
@@ -210,7 +211,54 @@ export default function CheckoutClient() {
   const proProducts = cart.pro_products ?? [];
   const declNeeded = proRule === 'declaration' && proProducts.length > 0;
   const proForbidden = proRule === 'forbidden' && proProducts.length > 0;
-  const showProCard = rppsNeeded || declNeeded || proForbidden;
+  // Numéro de médecin (pays coché sur un produit du panier, hors France — bridge RULE_MEDICAL) :
+  // numéro OBLIGATOIRE (non vérifié) ET case « je suis médecin » OBLIGATOIRE. Jamais le mot « RPPS ».
+  const medNeeded = proRule === 'medical_id' && proProducts.length > 0;
+  const showProCard = rppsNeeded || declNeeded || proForbidden || medNeeded;
+  const [medNumber, setMedNumber] = useState('');
+  const [medChecked, setMedChecked] = useState(false);
+  // Numéro enregistré côté serveur pour ce panier (null = rien d'enregistré).
+  const [medSaved, setMedSaved] = useState<string | null>(null);
+  const [medErr, setMedErr] = useState<string | null>(null);
+  const medInitCart = useRef<number | null>(null);
+  const medAttestText = t('medAttest');
+  // Reprise à l'ouverture : numéro déjà enregistré sur ce panier (case cochée), sinon le dernier
+  // numéro saisi par ce client, à confirmer en cochant la case.
+  useEffect(() => {
+    if (!medNeeded || !cart.id_cart || medInitCart.current === cart.id_cart) return;
+    medInitCart.current = cart.id_cart;
+    const known = cart.pro_medical_number ?? '';
+    setMedNumber(known);
+    setMedChecked(cart.pro_declared && !!known);
+    setMedSaved(cart.pro_declared && known ? known : null);
+  }, [medNeeded, cart.id_cart, cart.pro_medical_number, cart.pro_declared]);
+  // Enregistrement automatique dès que le numéro est saisi ET la case cochée (et retrait si la case
+  // est décochée) : le serveur a ainsi toujours la déclaration AVANT tout départ vers le paiement.
+  useEffect(() => {
+    if (!medNeeded || !cart.id_cart) return;
+    const number = medNumber.trim();
+    const complete = medChecked && number.length >= 3;
+    if (complete ? medSaved === number : medSaved === null) return;
+    const idCartNow = cart.id_cart;
+    const timer = setTimeout(async () => {
+      try {
+        const r = await fetch('/api/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'pro-medical', id_cart: idCartNow, attested: complete ? 1 : 0, pro_number: number, locale, declaration_text: medAttestText }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) throw new Error(String(d.error || r.status));
+        setMedErr(null);
+        setMedSaved(complete ? number : null);
+      } catch {
+        setMedErr(t('declError'));
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [medNeeded, cart.id_cart, medNumber, medChecked, medSaved, locale]);
+  const medOk = medChecked && medSaved !== null && medSaved === medNumber.trim();
   const [profession, setProfession] = useState('');
   const [proNumber, setProNumber] = useState('');
   const [taxNumber, setTaxNumber] = useState('');
@@ -311,6 +359,8 @@ export default function CheckoutClient() {
   const [orderErr, setOrderErr] = useState<string | null>(null);
   const [rppsErr, setRppsErr] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{ reference: string; id_order: number; total_paid: number; paid?: boolean; items?: EcItem[]; method?: string; instructions?: PayInstructions | null } | null>(null);
+  // Paiement encaissé mais commande pas encore enregistrée (retour *_pending du prestataire).
+  const [paidPending, setPaidPending] = useState(false);
 
   // Snapshot des lignes panier, à écrire AVANT toute redirection PSP : au retour, la page est
   // rechargée et le panier déjà converti -> sans ça le purchase GA4 partirait sans items.
@@ -561,6 +611,17 @@ export default function CheckoutClient() {
       clean();
       return;
     }
+    if (params.get('viva_pending') || params.get('paypal_pending') || params.get('amazon_pending')) {
+      // Paiement ENCAISSÉ mais commande pas encore enregistrée (incident côté boutique, déjà alertée) :
+      // écran « paiement bien reçu », sans bouton de paiement, pour que le client ne paie pas deux fois.
+      clearPendingItems();
+      setPaidPending(true);
+      localStorage.removeItem('id_cart');
+      refreshCart();
+      window.scrollTo({ top: 0 });
+      clean();
+      return;
+    }
     if (params.get('viva_paid') || params.get('paypal_paid') || params.get('amazon_paid')) {
       // Items GA4 stashés avant la redirection PSP (best effort).
       let items: EcItem[] | undefined;
@@ -594,10 +655,12 @@ export default function CheckoutClient() {
     setApplyingVoucher(true);
     setVoucherMsg(null);
     try {
+      // cart_token : preuve d'appartenance du panier invité — le code promo s'applique sans connexion.
+      const cartToken = typeof window !== 'undefined' ? localStorage.getItem('cart_token') : null;
       const r = await fetch('/api/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'voucher', id_cart: idCart, code }),
+        body: JSON.stringify({ action: 'voucher', id_cart: idCart, code, ...(cartToken ? { cart_token: cartToken } : {}) }),
       });
       const d = await r.json();
       if (!r.ok || !d.ok) {
@@ -865,6 +928,14 @@ export default function CheckoutClient() {
           body: JSON.stringify({ id_cart: idCart, locale }),
         });
         const pay = await pr.json();
+        if (pay.error === 'cart_blocked') {
+          await refreshCart();
+          return;
+        }
+        if (pay.error === 'pro_medical_required') {
+          setOrderErr('pro_medical_required');
+          return;
+        }
         if (!pr.ok || !pay.checkout_url) {
           setCardError(t('cardUnavailable'));
           return;
@@ -897,6 +968,14 @@ export default function CheckoutClient() {
           body: JSON.stringify({ id_cart: idCart, locale }),
         });
         const pay = await pr.json();
+        if (pay.error === 'cart_blocked') {
+          await refreshCart();
+          return;
+        }
+        if (pay.error === 'pro_medical_required') {
+          setOrderErr('pro_medical_required');
+          return;
+        }
         if (!pr.ok || !pay.checkout_url) {
           setOrderErr(t('cardUnavailable'));
           return;
@@ -961,6 +1040,16 @@ export default function CheckoutClient() {
     return <main className="hfm-wrap" style={{ maxWidth: '620px', margin: '0 auto', padding: '90px 28px', textAlign: 'center', color: '#8A8170' }}>{t('loading')}</main>;
   }
 
+
+  if (paidPending) {
+    return (
+      <main data-screen-label="Paiement reçu" className="hfm-wrap" style={{ maxWidth: '620px', margin: '0 auto', padding: '90px 28px', textAlign: 'center' }}>
+        <div style={{ width: '72px', height: '72px', borderRadius: '50%', background: '#3F7256', color: '#fff', fontSize: '34px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto' }}>✓</div>
+        <h1 style={{ fontFamily: "'Spectral',serif", fontWeight: 400, fontSize: 'clamp(25px,3.6vw,34px)', color: '#2B2B2B', margin: '26px 0 0' }}>{t('paidPendingTitle')}</h1>
+        <p style={{ fontSize: '15px', lineHeight: 1.6, color: '#55606F', margin: '14px 0 0' }}>{t('paidPendingBody')}</p>
+      </main>
+    );
+  }
 
   if (confirmation) {
     // Encart « où régler » : affiché seulement pour un paiement hors-ligne (virement / chèque)
@@ -1067,8 +1156,11 @@ export default function CheckoutClient() {
   const itemCount = cart.products.reduce((a, l) => a + l.quantity, 0);
   // Produits interdits dans le pays de livraison (règles par pays) : commande impossible.
   const blockedItems = cart.blocked_products ?? [];
+  // Retirés de la vente depuis leur ajout au panier / interdits dans le pays de livraison.
+  const offSaleItems = blockedItems.filter((b) => b.reason === 'off_sale');
+  const countryBlockedItems = blockedItems.filter((b) => b.reason !== 'off_sale');
   // Exigence « pro » remplie pour le pays de livraison (RPPS, déclaration confirmée, pas d'interdiction).
-  const proOk = (!rppsNeeded || rppsSatisfied) && (!declNeeded || declared) && !proForbidden;
+  const proOk = (!rppsNeeded || rppsSatisfied) && (!declNeeded || declared) && (!medNeeded || medOk) && !proForbidden;
   // Relais GLS : un point relais doit être choisi.
   const glsNeeded = !!carriers.find((c) => c.id_carrier === selCarrier)?.gls_relay;
   const glsOk = !glsNeeded || !!glsSelected;
@@ -1150,6 +1242,36 @@ export default function CheckoutClient() {
       <button type="button" onClick={() => { setDeclChecked(false); setDeclErr(null); setDeclOpen(true); }} style={{ marginTop: '14px', height: '44px', padding: '0 22px', borderRadius: '999px', color: '#fff', background: 'linear-gradient(135deg,rgba(150,206,75,.95),rgba(116,176,51,.92))', border: '1px solid rgba(255,255,255,.42)', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '14px', fontWeight: 600, cursor: 'pointer' }}>{t('declContinue')}</button>
     </>
   );
+  const MedicalBlock = (
+    <>
+      <div style={{ padding: '12px 14px', background: 'rgba(196,160,46,.10)', border: '1px solid rgba(196,160,46,.35)', borderRadius: '7px' }}>
+        <b style={{ fontSize: '12.5px', color: '#34352F' }}>{t('medIntro')}</b>
+        {proList}
+      </div>
+      <label style={{ display: 'block', marginTop: '14px', maxWidth: '380px' }}>
+        <span style={proLabel}>{t('medNumberLabel')}<span style={{ color: '#A8503A' }}> *</span></span>
+        <input
+          id="med-number"
+          value={medNumber}
+          maxLength={64}
+          autoComplete="off"
+          aria-required="true"
+          onChange={(e) => { setMedNumber(e.target.value); if (medErr) setMedErr(null); }}
+          style={proInput}
+        />
+      </label>
+      <div style={{ fontSize: '12px', color: '#6E7585', marginTop: '6px', lineHeight: 1.5 }}>{t('medNumberHelp')}</div>
+      <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', marginTop: '14px', cursor: 'pointer' }}>
+        <input type="checkbox" checked={medChecked} onChange={(e) => { setMedChecked(e.target.checked); if (medErr) setMedErr(null); }} style={{ marginTop: '2px', width: '16px', height: '16px', flex: 'none', accentColor: '#5E8E1F' }} />
+        <span style={{ fontSize: '12.5px', lineHeight: 1.55, color: '#34352F' }}>{medAttestText}<span style={{ color: '#A8503A' }}> *</span></span>
+      </label>
+      {medErr ? (
+        <div role="alert" style={{ fontSize: '12px', color: MISSING_RED, marginTop: '10px' }}>{medErr}</div>
+      ) : medOk ? (
+        <div style={{ fontSize: '12px', color: '#3F7256', marginTop: '10px', fontWeight: 600 }}>✓ {t('medSaved')}</div>
+      ) : null}
+    </>
+  );
   const DeclarationModal = declOpen ? (
     <div role="dialog" aria-modal="true" aria-labelledby="decl-title" onClick={() => !declBusy && setDeclOpen(false)} style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(27,36,51,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
       <div onClick={(e) => e.stopPropagation()} style={{ background: '#fff', borderRadius: '10px', maxWidth: '520px', width: '100%', maxHeight: '90vh', overflowY: 'auto', padding: '24px', boxShadow: '0 24px 60px -20px rgba(0,0,0,.35)' }}>
@@ -1168,7 +1290,7 @@ export default function CheckoutClient() {
     </div>
   ) : null;
   // Message bloquant « pro » du récapitulatif (le premier qui s'applique).
-  const proNotice = proForbidden ? t('proForbidden') : rppsNeeded && !rppsSatisfied ? t('rppsRequiredNotice') : declNeeded && !declared ? t('declRequired') : null;
+  const proNotice = proForbidden ? t('proForbidden') : rppsNeeded && !rppsSatisfied ? t('rppsRequiredNotice') : declNeeded && !declared ? t('declRequired') : medNeeded && !medOk ? t('medRequired') : null;
 
   // Choix du point relais GLS (sous le transporteur « Relais GLS » sélectionné).
   const GlsRelayPicker = (
@@ -1504,7 +1626,7 @@ export default function CheckoutClient() {
                 </>
                 )}
               </>
-              ) : proForbidden ? ProForbiddenBlock : declNeeded ? DeclarationBlock : null}
+              ) : proForbidden ? ProForbiddenBlock : declNeeded ? DeclarationBlock : medNeeded ? MedicalBlock : null}
             </div>
           ) : null}
 
@@ -1703,12 +1825,17 @@ export default function CheckoutClient() {
           <div style={{ borderTop: '1px solid #E7E3DA', marginTop: '16px', paddingTop: '16px' }}>
             {TotalsRows}
           </div>
-          {blockedItems.length ? (
+          {offSaleItems.length ? (
             <div role="alert" style={{ fontSize: '13px', lineHeight: 1.45, color: '#B42318', background: 'rgba(180,35,24,.06)', border: '1px solid rgba(180,35,24,.25)', borderRadius: '8px', padding: '10px 12px', marginTop: '14px' }}>
-              {t('blockedProducts', { names: blockedItems.map((b) => b.name).join(', ') })}
+              {tCart('offSaleItems', { names: offSaleItems.map((b) => b.name).join(', ') })}
             </div>
           ) : null}
-          {orderErr ? <div style={{ fontSize: '13px', color: '#A8503A', marginTop: '14px', textAlign: 'center' }}>{orderErr === 'blocked_country' ? t('blockedProductsShort') : orderErr === 'pro_forbidden' ? t('proForbidden') : orderErr === 'pro_declaration_required' ? t('declRequired') : orderErr === 'gls_relay_required' ? t('glsRelayRequired') : t('orderError', { error: orderErr })}</div> : null}
+          {countryBlockedItems.length ? (
+            <div role="alert" style={{ fontSize: '13px', lineHeight: 1.45, color: '#B42318', background: 'rgba(180,35,24,.06)', border: '1px solid rgba(180,35,24,.25)', borderRadius: '8px', padding: '10px 12px', marginTop: '14px' }}>
+              {t('blockedProducts', { names: countryBlockedItems.map((b) => b.name).join(', ') })}
+            </div>
+          ) : null}
+          {orderErr ? <div style={{ fontSize: '13px', color: '#A8503A', marginTop: '14px', textAlign: 'center' }}>{orderErr === 'blocked_country' ? t('blockedProductsShort') : orderErr === 'pro_forbidden' ? t('proForbidden') : orderErr === 'pro_declaration_required' ? t('declRequired') : orderErr === 'pro_medical_required' ? t('medRequired') : orderErr === 'gls_relay_required' ? t('glsRelayRequired') : t('orderError', { error: orderErr })}</div> : null}
           {proNotice ? (
             <div style={{ display: 'flex', gap: '9px', alignItems: 'flex-start', marginTop: '14px', padding: '10px 12px', background: 'rgba(168,80,58,.08)', border: '1px solid rgba(168,80,58,.22)', borderRadius: '7px' }}>
               <span style={{ color: '#A8503A', fontSize: '13px', lineHeight: 1.3, flex: 'none' }} aria-hidden="true">⚕</span>

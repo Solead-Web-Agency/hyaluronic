@@ -193,6 +193,13 @@ class AdminProductGridController extends ModuleAdminController
          IF(EXISTS(SELECT 1 FROM `' . _DB_PREFIX_ . 'feature_product` hfp
              INNER JOIN `' . _DB_PREFIX_ . 'feature_lang` hfl ON hfl.`id_feature` = hfp.`id_feature`
              WHERE hfp.`id_product` = a.`id_product` AND hfl.`name` = \'RPPS\'), 1, 0) AS `rpps`';
+        // [HFM 30/11/2026] Pays (hors France) où le produit exige un numéro de médecin.
+        if ($this->hfmProRulesReady()) {
+            $this->_select .= ', IFNULL((SELECT GROUP_CONCAT(hpc.`country_iso` ORDER BY hpc.`country_iso` SEPARATOR \',\')
+                 FROM `' . _DB_PREFIX_ . 'hfm_product_pro_country` hpc WHERE hpc.`id_product` = a.`id_product`), \'\') AS `rpps_countries`';
+        } else {
+            $this->_select .= ', \'\' AS `rpps_countries`';
+        }
 
         if (Tools::getValue('carriers')) {
             $this->_join .= ' LEFT JOIN `' . _DB_PREFIX_ . 'product_carrier` pc ON (pc.`id_product` = a.`id_product`)';
@@ -565,8 +572,44 @@ class AdminProductGridController extends ModuleAdminController
         return $obj;
     }
 
+    /** [HFM] La purge du site est-elle déjà programmée pour cette requête ? */
+    protected $hfmPurgeScheduled = false;
+
+    /**
+     * [HFM 30/11/2026] La grille écrit directement en base, sans passer par les crochets de
+     * PrestaShop : le site (pont + front, caches de 24 h) ne voyait donc pas ses changements. Un
+     * produit désactivé ici restait affiché et commandable jusqu'à la purge suivante.
+     * On vide les caches produits du site UNE fois, en fin de requête, après l'envoi de la réponse
+     * à la grille (aucun ralentissement pour l'utilisateur).
+     */
+    protected function hfmPurgeSiteLater()
+    {
+        if ($this->hfmPurgeScheduled) {
+            return;
+        }
+        $this->hfmPurgeScheduled = true;
+        register_shutdown_function(function () {
+            try {
+                if (function_exists('fastcgi_finish_request')) {
+                    @fastcgi_finish_request();
+                }
+                $bridge = Module::getInstanceByName('hfmstorefront');
+                if ($bridge && method_exists($bridge, 'hookActionProductSave')) {
+                    $bridge->hookActionProductSave([]);
+                }
+            } catch (\Throwable $e) {
+                // La grille ne doit jamais échouer à cause du site.
+            }
+        });
+    }
+
     public function initProcess()
     {
+        // [HFM] Actions d'écriture de la grille (save_*, set_*, delete_*, add_*, upload_*, update_*).
+        if (Tools::getValue('ajax')
+            && preg_match('/^(save|set|delete|add|upload|update|hfm_scan)/i', (string) Tools::getValue('action'))) {
+            $this->hfmPurgeSiteLater();
+        }
         if (Tools::isSubmit('statusproduct')) {
             $product = new Product(Tools::getValue('id_product'));
             $id_shop = Shop::getContextShopID();
@@ -793,6 +836,8 @@ class AdminProductGridController extends ModuleAdminController
             $this->context->controller->addJS(_MODULE_DIR_ . 'fdlots/views/js/lots.js');
         }
         $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/hfm_scan.js');
+        // [HFM 30/11/2026] Colonne « Soumis à RPPS hors FR » : liste de pays à choix multiple.
+        $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/hfm_rpps_countries.js');
         $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/tree_custom.js');
         $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/vendor/jquery.select2.js');
         if (version_compare(_PS_VERSION_, '1.6', '<')) {
@@ -2341,6 +2386,62 @@ class AdminProductGridController extends ModuleAdminController
             Hook::exec('actionObjectProductUpdateAfter', array('object' => $product));
             Hook::exec('actionProductUpdate', array('id_product' => $idProduct, 'product' => $product));
         }
+    }
+
+    // [HFM 30/11/2026] ---------- Numéro de médecin hors France : pays choisis produit par produit ----------
+    // Colonne « Soumis à RPPS hors FR » : liste à choix multiple. Dans ces pays, le tunnel de commande
+    // du site exige un numéro de médecin (non vérifié) et la case « je suis médecin » ; le mot « RPPS »
+    // n'y apparaît jamais. Stockage et règle : modules/hfmstorefront/lib/pro_rules.php.
+
+    /** Charge la règle du site (module hfmstorefront) et crée sa table si besoin. */
+    protected function hfmProRulesReady()
+    {
+        $file = _PS_MODULE_DIR_ . 'hfmstorefront/lib/pro_rules.php';
+        if (!class_exists('HfmProRules', false) && is_file($file)) {
+            require_once $file;
+        }
+        if (!class_exists('HfmProRules', false) || !method_exists('HfmProRules', 'ensureCountryTable')) {
+            return false;
+        }
+        HfmProRules::ensureCountryTable();
+        return true;
+    }
+
+    /** Pays proposés : pays actifs de la boutique, sans ceux qui relèvent du RPPS (France et DOM). */
+    public function ajaxProcessGetRppsCountryList()
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        if (!$this->hfmProRulesReady()) {
+            die(json_encode(array('error' => 'Module hfmstorefront indisponible.')));
+        }
+        $rpps = HfmProRules::countryList('HFM_PRO_RPPS_COUNTRIES', HfmProRules::DEFAULT_RPPS);
+        $out = array();
+        foreach (Country::getCountries((int) $this->context->language->id, true) as $c) {
+            $iso = Tools::strtoupper((string) $c['iso_code']);
+            if (preg_match('/^[A-Z]{2}$/', $iso) && !in_array($iso, $rpps, true)) {
+                $out[] = array('iso' => $iso, 'name' => (string) $c['name']);
+            }
+        }
+        usort($out, function ($a, $b) {
+            return strcoll($a['name'], $b['name']);
+        });
+        die(json_encode(array('countries' => $out), JSON_UNESCAPED_UNICODE));
+    }
+
+    /** Enregistre la liste des pays d'un produit (liste vide = aucun pays). */
+    public function ajaxProcessSetRppsCountries()
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        $idProduct = (int) Tools::getValue('id_product');
+        if ($idProduct <= 0 || !$this->hfmProRulesReady()) {
+            die(json_encode(array('error' => 'Enregistrement impossible.')));
+        }
+        $isos = Tools::getValue('countries');
+        if (!is_array($isos)) {
+            $isos = array_filter(explode(',', (string) $isos));
+        }
+        $saved = HfmProRules::setMedicalCountries($idProduct, $isos);
+        die(json_encode(array('countries' => $saved)));
     }
 
     public function ajaxProcessSetRpps()
@@ -4827,6 +4928,7 @@ WHERE `id_shop` = ' . $idShop . ' and `id_lang` = ' . $this->context->language->
 
     public function updateObjectField($class_name, $field, $id, $value, $id_shop = null)
     {
+        $this->hfmPurgeSiteLater();
         if (is_null($id_shop)) {
             $id_shop = $this->context->shop->id;
         }

@@ -1380,6 +1380,11 @@ class HfmstorefrontProductsModuleFrontController extends HfmStorefrontApiControl
             'available' => $this->availability($idProduct, (int) Product::getQuantity($idProduct)) !== 'unavailable',
             'availability' => $this->availability($idProduct, (int) Product::getQuantity($idProduct)),
             'rpps_required' => $this->productRequiresRpps($idProduct),
+            // [30/11/2026] Pays (hors France) où CE produit exige un numéro de médecin, et pays à règle
+            // « RPPS » : le front choisit la mention selon le pays du visiteur (jamais « RPPS » hors de
+            // France). Listes indépendantes du visiteur -> réponse partageable en cache.
+            'pro_medical_countries' => HfmProRules::medicalCountries($idProduct),
+            'pro_rpps_countries' => HfmProRules::countryList('HFM_PRO_RPPS_COUNTRIES', HfmProRules::DEFAULT_RPPS),
             // Produit interdit à la vente dans le pays du visiteur. Depuis le 23/11/2026 (demande
             // client) le front répond 404 sur la fiche dans ce cas ; il a besoin de ce drapeau pour
             // distinguer « bloqué ici » de « produit inexistant » (qui, lui, redirige en 301).

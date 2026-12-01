@@ -59,6 +59,10 @@ class Hfmstorefront extends PaymentModule
         $this->registerHook('paymentReturn');
         // Affichage du RPPS praticien en haut de la fiche commande (back-office).
         $this->registerHook('displayAdminOrderMain');
+        // Commandes créées à la main en back-office (30/11/2026) : transporteur affiché = transporteur
+        // appliqué, et une seule ligne de paiement.
+        $this->registerHook('actionCartSummary');
+        $this->registerHook('actionValidateOrderAfter');
         // Franco « Livraison offerte dès N € HT » : on applique le seuil en HORS TAXES
         // (PrestaShop compare nativement en TTC). Seuil paramétrable, défaut 400 € HT.
         if (Configuration::get('HFM_FREE_SHIPPING_HT') === false) {
@@ -732,6 +736,152 @@ class Hfmstorefront extends PaymentModule
         return $idOrder ? $this->vivaOrderCard($idOrder) . $this->amazonOrderCard($idOrder) . $this->proDeclarationCard($idOrder) : '';
     }
 
+    /** Sommes-nous sur les pages « Commandes » du back-office (création manuelle d'une commande) ? */
+    protected function isBackOfficeOrderRequest()
+    {
+        return defined('_PS_ADMIN_DIR_') && strpos((string) ($_SERVER['REQUEST_URI'] ?? ''), '/sell/orders') !== false;
+    }
+
+    /**
+     * [30/11/2026] Création manuelle d'une commande en back-office : le transporteur AFFICHÉ doit être
+     * celui qui sera APPLIQUÉ.
+     *
+     * Constat (commande 51726) : un panier repris d'une ancienne commande garde l'identifiant d'un
+     * transporteur supprimé depuis. La liste déroulante, triée par position, affiche alors DHL en tête
+     * sans qu'il soit réellement sélectionné, et PrestaShop retombe au moment de valider sur son choix
+     * par défaut, « le moins cher » : GLS. Même effet après un changement d'adresse.
+     *
+     * Ici, quand le panier n'a AUCUNE sélection valide, on enregistre explicitement le choix que
+     * PrestaShop ferait de toute façon et on le renvoie à la page : l'opérateur voit le vrai
+     * transporteur et peut le changer. Une sélection valide n'est jamais touchée.
+     */
+    public function hookActionCartSummary($params)
+    {
+        if (!$this->isBackOfficeOrderRequest()) {
+            return null;
+        }
+        try {
+            $cart = isset($params['cart']) ? $params['cart'] : $this->context->cart;
+            if (!Validate::isLoadedObject($cart) || !(int) $cart->id_address_delivery || $cart->isVirtualCart()) {
+                return null;
+            }
+            $idAddress = (int) $cart->id_address_delivery;
+            $list = $cart->getDeliveryOptionList();
+            if (empty($list[$idAddress])) {
+                return null;
+            }
+            $selected = $cart->getDeliveryOption(null, true, false);
+            if (is_array($selected) && isset($selected[$idAddress], $list[$idAddress][$selected[$idAddress]])) {
+                return null; // sélection valide : rien à faire
+            }
+            $default = $cart->getDeliveryOption(null, false, false);
+            if (!is_array($default) || empty($default[$idAddress]) || !isset($list[$idAddress][$default[$idAddress]])) {
+                return null;
+            }
+            $key = (string) $default[$idAddress];
+            $idCarrier = (int) $key; // « 446, » -> 446
+            if ($idCarrier <= 0) {
+                return null;
+            }
+            $option = json_encode([$idAddress => $key]);
+            Db::getInstance()->update('cart', ['id_carrier' => $idCarrier, 'delivery_option' => pSQL($option)], 'id_cart = ' . (int) $cart->id);
+            $cart->id_carrier = $idCarrier;
+            $cart->delivery_option = $option;
+            return ['carrier' => new Carrier($idCarrier, (int) $this->context->language->id)];
+        } catch (\Throwable $e) {
+            return null; // ne jamais gêner la création d'une commande
+        }
+    }
+
+    /**
+     * [30/11/2026] Commande créée à la main en back-office avec ce module comme moyen de paiement :
+     * PrestaShop enregistre DEUX fois l'encaissement (une ligne à la validation, une au passage à
+     * l'état payé). Constaté sur 51680 et 51734 (« payé » affiché au double). Le tunnel du site a
+     * déjà sa propre correction (checkout.php keepSinglePspPayment) ; ici on ne traite que le BO.
+     */
+    public function hookActionValidateOrderAfter($params)
+    {
+        if (!defined('_PS_ADMIN_DIR_')) {
+            return;
+        }
+        try {
+            $orders = [];
+            if (!empty($params['orders']) && is_array($params['orders'])) {
+                $orders = $params['orders'];
+            } elseif (!empty($params['order'])) {
+                $orders = [$params['order']];
+            }
+            foreach ($orders as $order) {
+                if ($order instanceof Order && Validate::isLoadedObject($order) && (string) $order->module === $this->name) {
+                    self::keepSinglePayment($order);
+                }
+            }
+        } catch (\Throwable $e) {
+            // jamais bloquant
+        }
+    }
+
+    /**
+     * Ne garde qu'UNE ligne de paiement quand la somme des paiements dépasse le total de la commande
+     * et que les lignes en trop sont des copies exactes (même montant, même moyen, sans transaction).
+     * Renvoie le nombre de lignes retirées.
+     */
+    public static function keepSinglePayment(Order $order)
+    {
+        $payments = iterator_to_array(OrderPayment::getByOrderReference($order->reference));
+        if (count($payments) < 2) {
+            return 0;
+        }
+        $sum = 0.0;
+        foreach ($payments as $p) {
+            $sum += (float) $p->amount;
+        }
+        if ($sum <= (float) $order->total_paid_tax_incl + 0.01) {
+            return 0;
+        }
+        $keep = reset($payments);
+        foreach ($payments as $p) {
+            if (trim((string) $p->transaction_id) !== '') {
+                $keep = $p; // on garde de préférence la ligne qui porte un numéro de transaction
+                break;
+            }
+        }
+        $db = Db::getInstance();
+        $removed = 0;
+        foreach ($payments as $p) {
+            if ((int) $p->id === (int) $keep->id) {
+                continue;
+            }
+            // Copie exacte uniquement : un vrai second paiement (autre montant, autre moyen, ou sa
+            // propre transaction) n'est jamais supprimé.
+            if (abs((float) $p->amount - (float) $keep->amount) > 0.001 || (string) $p->payment_method !== (string) $keep->payment_method || trim((string) $p->transaction_id) !== '') {
+                continue;
+            }
+            $db->delete('order_invoice_payment', 'id_order_payment = ' . (int) $p->id);
+            $p->delete();
+            ++$removed;
+        }
+        if (!$removed) {
+            return 0;
+        }
+        foreach ($order->getInvoicesCollection() as $invoice) {
+            $linked = (int) $db->getValue('SELECT COUNT(*) FROM `' . _DB_PREFIX_ . 'order_invoice_payment`
+                WHERE id_order_invoice = ' . (int) $invoice->id . ' AND id_order_payment = ' . (int) $keep->id, false);
+            if (!$linked) {
+                $db->insert('order_invoice_payment', [
+                    'id_order_invoice' => (int) $invoice->id,
+                    'id_order_payment' => (int) $keep->id,
+                    'id_order' => (int) $order->id,
+                ]);
+            }
+        }
+        Cache::clean('order_invoice_paid_*');
+        $db->update('orders', ['total_paid_real' => (float) $keep->amount], 'id_order = ' . (int) $order->id);
+        $order->total_paid_real = (float) $keep->amount;
+        PrestaShopLogger::addLog('HFM back-office: paiement en double retiré (commande ' . (int) $order->id . ', ' . $removed . ' ligne(s))', 1, null, 'Order', (int) $order->id, true);
+        return $removed;
+    }
+
     /** Onglet caché AdminHfmViva (action de remboursement du bloc Viva). Idempotent. */
     protected function ensureVivaTab()
     {
@@ -933,6 +1083,9 @@ class Hfmstorefront extends PaymentModule
             $ruleLabel = 'Déclaration sur l\'honneur (modèle Centrale Fillers)';
         } elseif ($rule === HfmProRules::RULE_FORBIDDEN) {
             $ruleLabel = 'Vente interdite vers ce pays';
+        } elseif ($rule === HfmProRules::RULE_MEDICAL) {
+            // [30/11/2026] Pays coché sur le produit dans la grille (« Soumis à RPPS hors FR »).
+            $ruleLabel = 'Numéro de médecin obligatoire (hors France) + case « je suis médecin »';
         } elseif ($rpps !== '') {
             $ruleLabel = 'Numéro RPPS du praticien, rapproché de l\'annuaire';
         } elseif ($pro['attestation']) {
@@ -985,8 +1138,9 @@ class Hfmstorefront extends PaymentModule
             'Attestation professionnelle' => $pro['attestation'] ? 'oui (sur l\'honneur)' : $dash,
             'Justificatif' => $docCell,
             'Double validation (popup)' => $rule === HfmProRules::RULE_DECLARATION ? ((int) ($d['double_validation'] ?? 0) ? 'oui' : 'non') : $dash,
+            'Case « je suis médecin » cochée' => $rule === HfmProRules::RULE_MEDICAL ? ((int) ($d['double_validation'] ?? 0) ? 'oui' : 'non') : $dash,
             'Profession' => $e($profession),
-            'N° d\'inscription pro' => $e($d['pro_number'] ?? ''),
+            ($rule === HfmProRules::RULE_MEDICAL ? 'N° de médecin (saisi par le client, non vérifié)' : 'N° d\'inscription pro') => $e($d['pro_number'] ?? ''),
             'N° fiscal (TVA / NIF)' => $e($d['tax_number'] ?? ''),
             'Produits concernés' => $e($products),
             'Accepté le' => $accepted,

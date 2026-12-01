@@ -61,7 +61,12 @@ export async function GET(req: NextRequest) {
     amount_paid: sess.amount,
   }).catch(() => null);
 
-  if (!order?.ok) return redirect('amazon_failed=1');
+  // Paiement encaissé chez Amazon mais commande non créée : « paiement reçu », jamais « échec »
+  // (cf. app/api/payment/return/route.ts).
+  if (!order?.ok) {
+    console.error(`[amazon] paiement encaissé SANS commande : panier ${id_cart}, session ${sessionId}, erreur ${order?.error ?? 'bridge injoignable'}`);
+    return redirect('amazon_pending=1');
+  }
   const qs = new URLSearchParams({
     amazon_paid: '1',
     ref: String(order.reference || ''),

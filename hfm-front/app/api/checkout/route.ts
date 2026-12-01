@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic';
 // Actions AUTORISÉES depuis le tunnel client. Les opérations privilégiées (marquer une commande
 // payée, rembourser) ne transitent JAMAIS par ici : elles sont appelées en direct par les routes
 // serveur vérifiées (retours PSP -> action 'order' + paid ; /api/payment/refund -> 'refund-order').
-const CLIENT_ACTIONS = new Set(['set-address', 'set-carrier', 'voucher', 'pro-declaration', 'gls-relay', 'order']);
+const CLIENT_ACTIONS = new Set(['set-address', 'set-carrier', 'voucher', 'pro-declaration', 'pro-medical', 'gls-relay', 'order']);
 
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
@@ -29,9 +29,13 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   const user = await getSessionUser();
-  if (!user) return NextResponse.json({ error: 'unauthenticated' }, { status: 401, headers: NO_STORE });
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || '');
+  // Seule action ouverte sans connexion : le code promo sur un panier INVITÉ (lien « reprendre mon
+  // panier » des e-mails de relance : la réduction doit s'appliquer dès l'arrivée, demande du
+  // 30/11/2026). Le pont vérifie le jeton du panier (cart_token) ; sans jeton valide, il refuse.
+  const guestVoucher = !user && action === 'voucher' && typeof body.cart_token === 'string' && body.cart_token !== '';
+  if (!user && !guestVoucher) return NextResponse.json({ error: 'unauthenticated' }, { status: 401, headers: NO_STORE });
   // Allowlist : tout ce qui n'est pas une action client explicite est refusé (dont 'refund-order',
   // réservé à l'admin via /api/payment/refund).
   if (!CLIENT_ACTIONS.has(action)) {
@@ -39,14 +43,16 @@ export async function POST(req: NextRequest) {
   }
   // Le statut de paiement et la référence PSP ne viennent JAMAIS du client : on les retire.
   // L'id_customer est imposé par la session (toute valeur cliente est écrasée).
-  const forwarded: Record<string, unknown> = { ...body, id_customer: user.id_customer };
+  const forwarded: Record<string, unknown> = { ...body };
+  if (user) forwarded.id_customer = user.id_customer;
+  else delete forwarded.id_customer;
   delete forwarded.paid;
   delete forwarded.transaction_id;
   // Déclaration pro : l'IP du client (preuve d'acceptation) est lue ici, jamais fournie par le navigateur.
   delete forwarded.client_ip;
   // IP (posée par notre serveur, jamais celle envoyée par le navigateur) + langue : preuve de la
   // déclaration professionnelle, affichée en back-office sur la fiche commande.
-  if (action === 'pro-declaration' || action === 'order') {
+  if (action === 'pro-declaration' || action === 'pro-medical' || action === 'order') {
     forwarded.client_ip = visitorIp(req.headers);
   }
   if (action === 'order' && !forwarded.locale) {

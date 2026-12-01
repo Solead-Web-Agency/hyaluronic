@@ -35,9 +35,14 @@ export default function CartDrawer() {
             {cartNotice === 'blocked_country' ? t('noticeBlockedCountry') : t('noticeOutOfStock')}
           </div>
         ) : null}
-        {cart.blocked_products.length ? (
+        {cart.blocked_products.some((b) => b.reason === 'off_sale') ? (
           <div role="alert" style={{ margin: '14px 24px 0', padding: '11px 13px', fontSize: '13px', lineHeight: 1.45, color: '#B42318', background: 'rgba(180,35,24,.06)', border: '1px solid rgba(180,35,24,.25)', borderRadius: '8px' }}>
-            {t('blockedItems', { names: cart.blocked_products.map((b) => b.name).join(', ') })}
+            {t('offSaleItems', { names: cart.blocked_products.filter((b) => b.reason === 'off_sale').map((b) => b.name).join(', ') })}
+          </div>
+        ) : null}
+        {cart.blocked_products.some((b) => b.reason !== 'off_sale') ? (
+          <div role="alert" style={{ margin: '14px 24px 0', padding: '11px 13px', fontSize: '13px', lineHeight: 1.45, color: '#B42318', background: 'rgba(180,35,24,.06)', border: '1px solid rgba(180,35,24,.25)', borderRadius: '8px' }}>
+            {t('blockedItems', { names: cart.blocked_products.filter((b) => b.reason !== 'off_sale').map((b) => b.name).join(', ') })}
           </div>
         ) : null}
         {!hasItems ? (

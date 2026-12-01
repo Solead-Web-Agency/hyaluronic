@@ -257,6 +257,8 @@ export default async function ProductBySlugPage({ params, searchParams }: {
       ? (p.composition as RawCompo[]).map((c) => ({ k: c.k ?? '', v: c.v ?? '' })).filter((c) => c.k && c.v)
       : [],
     rpps_required: !!p.rpps_required,
+    pro_medical_countries: Array.isArray(p.pro_medical_countries) ? (p.pro_medical_countries as string[]) : [],
+    pro_rpps_countries: Array.isArray(p.pro_rpps_countries) ? (p.pro_rpps_countries as string[]) : undefined,
     blocked_country: !!p.blocked_country,
     reviews: p.reviews ?? null,
     combinations: Array.isArray(p.combinations) ? p.combinations : [],

@@ -41,7 +41,16 @@ abstract class HfmStorefrontApiController extends ModuleFrontController
             $this->respond(['error' => 'method_not_allowed'], 405);
         }
         try {
-            $this->respond($this->{$handler}(), 200);
+            $result = $this->{$handler}();
+            // [30/11/2026] Un contrôleur peut imposer le code HTTP de sa réponse avec la clé « __http »
+            // (retirée du corps). Sert au cas « paiement encaissé, commande non créée » : avant, la
+            // réponse partait en 200 et l'appelant pouvait l'ignorer.
+            $status = 200;
+            if (is_array($result) && isset($result['__http'])) {
+                $status = (int) $result['__http'];
+                unset($result['__http']);
+            }
+            $this->respond($result, $status);
         } catch (\Throwable $e) {
             // Détail journalisé côté serveur uniquement : jamais renvoyé au client (même authentifié),
             // pour ne pas exposer chemins de fichiers, lignes ou messages SGBD.
@@ -277,6 +286,20 @@ abstract class HfmStorefrontApiController extends ModuleFrontController
             'SELECT 1 FROM ' . _DB_PREFIX_ . 'feature_product fp
              JOIN ' . _DB_PREFIX_ . 'feature_lang fl ON fl.id_feature = fp.id_feature
              WHERE fp.id_product = ' . (int) $idProduct . ' AND fl.name = \'RPPS\'',
+            false
+        );
+    }
+
+    /**
+     * [30/11/2026] Le produit est-il encore en vente : ACTIF et commandable dans la boutique ?
+     * Lu directement en base, jamais dans un cache : un produit désactivé en back-office doit cesser
+     * d'être commandable à la seconde (commande 51735 : produit retiré de la vente pour conformité).
+     */
+    protected function productOnSale($idProduct)
+    {
+        return (bool) Db::getInstance()->getValue(
+            'SELECT 1 FROM `' . _DB_PREFIX_ . 'product_shop` WHERE id_product = ' . (int) $idProduct
+            . ' AND id_shop = ' . (int) $this->context->shop->id . ' AND active = 1 AND available_for_order = 1',
             false
         );
     }

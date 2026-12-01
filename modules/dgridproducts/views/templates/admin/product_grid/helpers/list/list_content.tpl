@@ -108,7 +108,11 @@
                             <span class="label color_field" style="background-color:{$tr[$params.color]|escape:'quotes':'UTF-8'};color:{if Tools::getBrightness($tr[$params.color]) < 128}white{else}#383838{/if}">
                         {/if}
                             {if isset($tr.$key)}
-                                {if isset($params.active)}
+                                {if $key == 'rpps_countries'}
+                                    {* [HFM 30/11/2026] Pays (hors France) où le produit exige un numéro de médecin : liste à choix multiple (views/js/hfm_rpps_countries.js). *}
+                                    <button type="button" class="btn btn-default btn-xs hfm-rpps-countries" data-id-product="{$tr.id|intval}" data-countries="{$tr.$key|escape:'html':'UTF-8'}"
+                                            title="Pays (hors France) où un numéro de médecin est exigé à la commande">{if $tr.$key}{$tr.$key|replace:',':', '|escape:'html':'UTF-8'}{else}—{/if}</button>
+                                {elseif isset($params.active)}
                                     {$tr.$key|escape:'quotes':'UTF-8'}
                                 {elseif isset($params.activeVisu)}
                                     {if $tr.$key}

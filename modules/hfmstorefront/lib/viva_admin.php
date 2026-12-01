@@ -89,6 +89,22 @@ class HfmVivaAdmin
         return [$code, is_array($data) ? $data : []];
     }
 
+    /**
+     * [30/11/2026] Toutes les transactions Viva d'une journée (AAAA-MM-JJ, heure d'Athènes), brutes, ou
+     * null si l'appel échoue. Sert au rapprochement quotidien (lib/viva_reconcile.php).
+     */
+    public static function transactionsOn($date)
+    {
+        if (!self::configured() || !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $date)) {
+            return null;
+        }
+        list($code, $d) = self::call('GET', '/api/transactions/?date=' . $date);
+        if ($code !== 200 || !isset($d['Transactions']) || !is_array($d['Transactions'])) {
+            return null;
+        }
+        return $d['Transactions'];
+    }
+
     /** Détails de la transaction chez Viva (statut, montant, carte, date), ou null si illisible. */
     public static function fetch($transactionId)
     {
