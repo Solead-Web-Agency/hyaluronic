@@ -257,7 +257,8 @@ export default function ProductListing({ products, facets, hideKeys = [], search
             </div>
           ) : (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(210px,1fr))', gap: '18px' }}>
+              {/* hfm-pgrid : 2 colonnes sur téléphone (globals.css), au lieu d'une carte géante par ligne. */}
+              <div className="hfm-pgrid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(210px,1fr))', gap: '18px' }}>
                 {filtered.slice(0, visible).map((item) => <ProductCard key={item.id} product={item} />)}
               </div>
               <div ref={sentinelRef} aria-hidden="true" style={{ height: '1px' }} />

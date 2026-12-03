@@ -93,6 +93,7 @@ export default function ProductCard({ product }: { product: Card }) {
       }}
     >
       <div
+        className="hfm-pcard-media"
         style={{
           position: 'relative',
           aspectRatio: '1 / 1',
@@ -119,6 +120,7 @@ export default function ProductCard({ product }: { product: Card }) {
           title={fav ? tp('removeFromFavorites') : tp('addToFavorites')}
           aria-label={fav ? tp('removeFromFavorites') : tp('addToFavorites')}
           aria-pressed={fav}
+          className="hfm-pcard-fav"
           style={{
             position: 'absolute',
             top: '10px',
@@ -151,6 +153,7 @@ export default function ProductCard({ product }: { product: Card }) {
           title={tp('compare')}
           aria-label={tp('compare')}
           aria-pressed={inCompare}
+          className="hfm-pcard-cmp"
           style={{
             position: 'absolute', top: '50px', left: '10px', zIndex: 2,
             width: '34px', height: '34px', borderRadius: '50%',
@@ -168,6 +171,7 @@ export default function ProductCard({ product }: { product: Card }) {
         <button
           onClick={onQuick}
           title={tp('quickView')}
+          className="hfm-pcard-quick"
           style={{
             position: 'absolute',
             top: '10px',
@@ -191,6 +195,7 @@ export default function ProductCard({ product }: { product: Card }) {
         </button>
         {out || backorder ? (
           <span
+            className="hfm-pcard-stock"
             style={{
               position: 'absolute',
               bottom: '11px',
@@ -211,6 +216,7 @@ export default function ProductCard({ product }: { product: Card }) {
         ) : null}
         {product.rpps_required ? (
           <span
+            className="hfm-pcard-rpps"
             style={{
               position: 'absolute',
               bottom: '11px',
@@ -232,9 +238,10 @@ export default function ProductCard({ product }: { product: Card }) {
           </span>
         ) : null}
       </div>
-      <div style={{ padding: '15px 16px 17px', display: 'flex', flexDirection: 'column', gap: '7px', flex: 1 }}>
+      <div className="hfm-pcard-body" style={{ padding: '15px 16px 17px', display: 'flex', flexDirection: 'column', gap: '7px', flex: 1 }}>
         {product.brand ? (
           <div
+            className="hfm-pcard-brand"
             style={{
               fontFamily: "'Hanken Grotesk',sans-serif",
               fontSize: '10.5px',
@@ -250,6 +257,7 @@ export default function ProductCard({ product }: { product: Card }) {
         <Link
           href={href}
           onClick={(e) => e.stopPropagation()}
+          className="hfm-pcard-name"
           style={{ fontFamily: "'Spectral',serif", fontSize: '16px', lineHeight: 1.28, color: '#34352F', flex: 1, minHeight: '41px' }}
         >
           {product.name}
@@ -268,8 +276,8 @@ export default function ProductCard({ product }: { product: Card }) {
             <span style={{ fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '11.5px', color: '#8A8170' }}>({product.rating.count})</span>
           </div>
         ) : null}
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '3px' }}>
-          <span style={{ fontFamily: "'Hanken Grotesk',sans-serif", fontWeight: 700, fontSize: '19px', color: '#434343', letterSpacing: '-.01em' }}>
+        <div className="hfm-pcard-pricerow" style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '3px' }}>
+          <span className="hfm-pcard-price" style={{ fontFamily: "'Hanken Grotesk',sans-serif", fontWeight: 700, fontSize: '19px', color: '#434343', letterSpacing: '-.01em' }}>
             {fmt(product.ht)} €
           </span>
           <span style={{ fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '10.5px', fontWeight: 700, color: '#8A8170', letterSpacing: '.06em' }}>
@@ -285,6 +293,7 @@ export default function ProductCard({ product }: { product: Card }) {
         {canBuy ? (
           added ? (
             <button
+              className="hfm-pcard-cta"
               style={{
                 marginTop: '11px',
                 width: '100%',
@@ -306,6 +315,7 @@ export default function ProductCard({ product }: { product: Card }) {
           ) : (
             <button
               onClick={onAdd}
+              className="hfm-pcard-cta"
               style={{
                 marginTop: '11px',
                 width: '100%',
@@ -330,6 +340,7 @@ export default function ProductCard({ product }: { product: Card }) {
           <button
             onClick={onNotify}
             disabled={notified}
+            className="hfm-pcard-cta"
             style={{
               marginTop: '11px',
               width: '100%',

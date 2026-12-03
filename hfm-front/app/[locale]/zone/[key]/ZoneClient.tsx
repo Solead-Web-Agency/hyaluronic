@@ -39,7 +39,7 @@ export default function ZoneClient({ products }: { products: Card[] }) {
         </div>
       ) : (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(220px,1fr))', gap: '18px', marginTop: '30px' }}>
+          <div className="hfm-pgrid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(220px,1fr))', gap: '18px', marginTop: '30px' }}>
             {products.slice(0, visible).map((item) => <ProductCard key={item.id} product={item} />)}
           </div>
           <div ref={sentinelRef} aria-hidden="true" style={{ height: '1px' }} />

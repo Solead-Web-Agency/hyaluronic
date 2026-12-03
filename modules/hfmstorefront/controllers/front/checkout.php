@@ -340,6 +340,64 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
      * Journal à chaque appel, et e-mail détaillé à la boutique UNE fois par panier et par
      * transaction (le retour navigateur et le webhook échouent tous les deux).
      */
+    /**
+     * [02/12/2026] Alerte « commande créée sans état » : PrestaShop a planté après avoir créé la commande
+     * (commande 51753 du 01/12 : aucun état, aucun paiement enregistré, aucun e-mail, repérée par hasard
+     * le lendemain). E-mail à la boutique, une fois par commande ; ne bloque jamais la réponse au client.
+     */
+    protected function alertOrderWithoutState($idOrder, Cart $cart, $detail, $paid)
+    {
+        try {
+            $idOrder = (int) $idOrder;
+            $marker = 'HFM ALERTE commande sans état order=' . $idOrder;
+            $already = (bool) Db::getInstance()->getValue(
+                'SELECT 1 FROM `' . _DB_PREFIX_ . 'log` WHERE message LIKE \'' . pSQL($marker) . '%\'',
+                false
+            );
+            PrestaShopLogger::addLog($marker . ' cart=' . (int) $cart->id . ' : ' . $detail, 3, null, 'Order', $idOrder, true);
+            $to = (string) Configuration::get('PS_SHOP_EMAIL');
+            if ($already || $to === '') {
+                return;
+            }
+            $row = Db::getInstance()->getRow('SELECT reference, total_paid_tax_incl FROM `' . _DB_PREFIX_ . 'orders` WHERE id_order = ' . $idOrder, false) ?: [];
+            $customer = new Customer((int) $cart->id_customer);
+            $who = Validate::isLoadedObject($customer)
+                ? trim($customer->firstname . ' ' . $customer->lastname) . ' — ' . $customer->email . ' (client n° ' . (int) $customer->id . ')'
+                : 'inconnu';
+            $tx = trim((string) $this->in('transaction_id'));
+            $message = "Une commande a été créée mais elle est restée SANS ÉTAT : PrestaShop s'est arrêté avant de la terminer.\n\n"
+                . 'Commande : n° ' . $idOrder . (isset($row['reference']) ? ' (' . $row['reference'] . ')' : '') . "\n"
+                . 'Client : ' . $who . "\n"
+                . 'Montant : ' . (isset($row['total_paid_tax_incl']) ? number_format((float) $row['total_paid_tax_incl'], 2, ',', ' ') . ' €' : 'inconnu') . "\n"
+                . 'Moyen de paiement : ' . (string) $this->in('payment_method', 'non précisé') . "\n"
+                . ($paid ? 'Paiement DÉJÀ ENCAISSÉ' . ($tx !== '' ? ' (transaction ' . $tx . ')' : '') . ", mais non enregistré sur la commande.\n" : '')
+                . 'Erreur : ' . ($detail !== '' ? $detail : 'non précisée') . "\n\n"
+                . "Le client a vu la page de confirmation mais n'a reçu aucun e-mail.\n"
+                . "À faire : prévenir le développeur avant de changer l'état à la main (le paiement doit d'abord être rattaché à la commande).";
+            Mail::Send(
+                (int) Configuration::get('PS_LANG_DEFAULT'),
+                'contact',
+                'ALERTE : commande n° ' . $idOrder . ' créée sans état [no_sync]',
+                ['{email}' => $to, '{message}' => Tools::nl2br(htmlspecialchars($message, ENT_QUOTES, 'UTF-8')), '{order_name}' => '-', '{attached_file}' => ''],
+                $to,
+                null,
+                null,
+                null,
+                null,
+                null,
+                _PS_MAIL_DIR_,
+                false,
+                (int) $this->context->shop->id
+            );
+        } catch (\Throwable $e) {
+            try {
+                PrestaShopLogger::addLog('HFM checkout: alerte « commande sans état » non envoyée (order=' . (int) $idOrder . ') : ' . $e->getMessage(), 3);
+            } catch (\Throwable $e2) {
+                // rien de plus à faire
+            }
+        }
+    }
+
     protected function alertPaidWithoutOrder(Cart $cart, $error, $detail = '')
     {
         try {
@@ -665,6 +723,20 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             Db::getInstance()->update('cart', ['secure_key' => pSQL((string) $customer->secure_key)], 'id_cart = ' . (int) $cart->id);
             $cart->secure_key = (string) $customer->secure_key;
         }
+        // [02/12/2026] Pays du contexte = pays de LIVRAISON pendant la création de la commande. Le pont
+        // y met d'ordinaire le pays où se trouve le visiteur (son adresse IP), pour les prix affichés.
+        // Or PrestaShop refuse de terminer une commande quand ce pays est désactivé en back-office — et
+        // il ne le vérifie qu'APRÈS avoir créé la commande : elle reste alors sans état, sans paiement
+        // enregistré et sans e-mail (commande 51753 du 01/12 : cliente aux États-Unis, pays désactivé,
+        // livrée en République dominicaine, payée par Amazon Pay). Le pays de livraison, lui, a déjà
+        // été contrôlé plus haut ; s'il est fermé (commande déjà encaissée), on prend le pays par défaut.
+        $orderCountry = new Country((int) (new Address((int) $cart->id_address_delivery))->id_country, (int) $cart->id_lang);
+        if (!Validate::isLoadedObject($orderCountry) || !$orderCountry->active) {
+            $orderCountry = new Country((int) Configuration::get('PS_COUNTRY_DEFAULT'), (int) $cart->id_lang);
+        }
+        if (Validate::isLoadedObject($orderCountry) && $orderCountry->active) {
+            $this->context->country = $orderCountry;
+        }
         try {
             $paymentModule->validateOrder(
                 (int) $cart->id,
@@ -690,9 +762,16 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
                 return ['error' => 'order_failed', 'detail' => $e->getMessage()];
             }
             PrestaShopLogger::addLog('HFM checkout: erreur après création de la commande (cart=' . (int) $cart->id . ') : ' . $e->getMessage(), 3);
+            $afterCreateError = $e->getMessage();
         }
         $idOrder = (int) $paymentModule->currentOrder ?: (int) Order::getIdByCartId((int) $cart->id);
         $order = new Order($idOrder);
+        // [02/12/2026] Commande créée mais restée SANS ÉTAT (PrestaShop a planté après l'avoir créée, cas
+        // de la 51753) : ni paiement enregistré, ni e-mail, et rien ne le signale en back-office.
+        // L'équipe est alertée tout de suite. État relu en base (l'objet peut venir du cache).
+        if ($idOrder && (int) Db::getInstance()->getValue('SELECT current_state FROM `' . _DB_PREFIX_ . 'orders` WHERE id_order = ' . $idOrder, false) === 0) {
+            $this->alertOrderWithoutState($idOrder, $cart, isset($afterCreateError) ? $afterCreateError : '', $isPaidPsp);
+        }
 
         // Trace l'identifiant de transaction PSP (Viva) sur le paiement de la commande
         // -> visible en BO et nécessaire pour les remboursements.

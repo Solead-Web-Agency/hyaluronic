@@ -80,15 +80,28 @@ export default function SearchOverlay() {
             <div style={{ fontSize: '11.5px', fontWeight: 700, letterSpacing: '.13em', textTransform: 'uppercase', color: '#5E8E1F' }}>{t('title')}</div>
             <button onClick={closeSearch} style={{ display: 'flex', alignItems: 'center', gap: '7px', background: '#fff', border: '1px solid #E7E3DA', borderRadius: '999px', padding: '7px 13px', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '12px', fontWeight: 600, color: '#6E7585', cursor: 'pointer' }}>{t('close')}</button>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '13px', background: '#fff', border: '1.5px solid #8CC63F', borderRadius: '999px', padding: '0 8px 0 22px', height: '62px', boxShadow: '0 14px 32px -18px rgba(140,198,63,.55)' }}>
+          {/* Touche Entrée (ou « Rechercher » du clavier mobile) : page de résultats complète, en grille
+              (retour client du 01/12/2026). Les 8 premiers résultats restent affichés pendant la saisie. */}
+          <form
+            role="search"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!query) return;
+              (document.activeElement as HTMLElement | null)?.blur();
+              closeSearch();
+              router.push(`/${locale}/catalogue?q=${encodeURIComponent(query)}`);
+            }}
+            style={{ display: 'flex', alignItems: 'center', gap: '13px', background: '#fff', border: '1.5px solid #8CC63F', borderRadius: '999px', padding: '0 8px 0 22px', height: '62px', boxShadow: '0 14px 32px -18px rgba(140,198,63,.55)' }}
+          >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8CC63F" strokeWidth="2.2" strokeLinecap="round" style={{ flex: 'none' }}><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.3-4.3" /></svg>
-            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('placeholder')} style={{ flex: 1, border: 'none', outline: 'none', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '16px', color: '#34352F', background: 'transparent' }} />
-            <button onClick={closeSearch} style={{ flex: 'none', width: '42px', height: '42px', borderRadius: '50%', background: '#F2F0EA', border: 'none', fontSize: '18px', color: '#8A8170', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>×</button>
-          </div>
+            <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('placeholder')} enterKeyHint="search" inputMode="search" aria-label={t('title')} style={{ flex: 1, minWidth: 0, border: 'none', outline: 'none', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '16px', color: '#34352F', background: 'transparent' }} />
+            <button type="button" onClick={closeSearch} style={{ flex: 'none', width: '42px', height: '42px', borderRadius: '50%', background: '#F2F0EA', border: 'none', fontSize: '18px', color: '#8A8170', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>×</button>
+          </form>
           {query ? (
             <>
               <div style={{ fontSize: '13px', color: '#6E7585', margin: '24px 4px 16px' }}>{t.rich('resultsCount', { count: total, query: q, b: (c) => <b style={{ color: '#34352F' }}>{c}</b> })}</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: '18px' }}>
+              {/* hfm-pgrid : 2 colonnes sur téléphone (globals.css). */}
+              <div className="hfm-pgrid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: '18px' }}>
                 {results.map((p) => <div key={p.id} onClick={closeSearch}><ProductCardComp product={p} /></div>)}
               </div>
               {total > results.length && (

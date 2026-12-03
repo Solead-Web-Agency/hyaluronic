@@ -33,6 +33,12 @@ type CreateOrderArgs = {
   customerTrns: string; // libellé visible par le client
 };
 
+/** Code d'ordre Viva lu dans le texte JSON brut, chiffre pour chiffre ('' si absent ou nul). */
+export function exactOrderCode(jsonText: string): string {
+  const m = jsonText.match(/"OrderCode"\s*:\s*"?(\d{1,20})"?/);
+  return m && !/^0+$/.test(m[1]) ? m[1] : '';
+}
+
 /** Crée une payment order (API classique, Basic auth) et renvoie l'orderCode + l'URL de paiement. */
 export async function createOrder(a: CreateOrderArgs): Promise<{ orderCode: string; checkoutUrl: string }> {
   const body: Record<string, unknown> = {
@@ -54,11 +60,21 @@ export async function createOrder(a: CreateOrderArgs): Promise<{ orderCode: stri
     body: JSON.stringify(body),
     cache: 'no-store',
   });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok || !data.OrderCode || data.Success === false) {
-    throw new Error('viva_order_failed: ' + (data.ErrorText || JSON.stringify(data)));
+  // [03/12/2026] OrderCode est un nombre à 16 chiffres ; environ un sur dix dépasse 2^53, la limite
+  // des entiers exacts en JavaScript. Lu par JSON.parse il était ARRONDI (…479 devenait …480) et le
+  // client était envoyé vers un ordre de paiement qui n'existe pas (panier 408890, le 03/12).
+  // On le lit donc tel quel dans le TEXTE de la réponse, jamais comme un nombre.
+  const text = await r.text().catch(() => '');
+  let data: { Success?: boolean; ErrorText?: string } = {};
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* réponse illisible : traitée comme un échec ci-dessous */
   }
-  const orderCode = String(data.OrderCode);
+  const orderCode = exactOrderCode(text);
+  if (!r.ok || !orderCode || data.Success === false) {
+    throw new Error('viva_order_failed: ' + (data.ErrorText || text.slice(0, 300)));
+  }
   return { orderCode, checkoutUrl: `${WEB}/web/checkout?ref=${orderCode}` };
 }
 
@@ -68,14 +84,20 @@ export async function getTransaction(transactionId: string): Promise<{
   statusId?: string;
   amount?: number;
   merchantTrns?: string;
-  orderCode?: string | number;
+  orderCode?: string;
   raw: unknown;
 }> {
   const r = await fetch(`${WEB}/api/transactions/${encodeURIComponent(transactionId)}`, {
     headers: { Authorization: BASIC },
     cache: 'no-store',
   });
-  const data = await r.json().catch(() => ({}));
+  const text = await r.text().catch(() => '');
+  let data: any = {}; // eslint-disable-line @typescript-eslint/no-explicit-any
+  try {
+    data = JSON.parse(text);
+  } catch {
+    /* réponse illisible */
+  }
   if (!r.ok) return { ok: false, raw: data };
   // L'API classique renvoie une ENVELOPPE : { ErrorCode, ErrorText, Success, Transactions: [ {...} ] }
   // (cf. module officiel modules/vivawallet/controllers/front/success.php). Une transaction
@@ -94,7 +116,8 @@ export async function getTransaction(transactionId: string): Promise<{
     statusId: typeof t.StatusId === 'string' ? t.StatusId : undefined,
     amount: Number.isFinite(amount) ? amount : undefined,
     merchantTrns: typeof t.MerchantTrns === 'string' ? t.MerchantTrns : undefined,
-    orderCode: t.OrderCode as string | number | undefined,
+    // Jamais le nombre arrondi par JSON.parse (cf. createOrder) : le code exact, lu dans le texte.
+    orderCode: exactOrderCode(text) || undefined,
     raw: data,
   };
 }

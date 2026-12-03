@@ -87,6 +87,25 @@ a{color:inherit;text-decoration:none;}
   .hfm-banner{ padding:26px 20px !important; }
   .hfm-news{ padding:30px 20px !important; }
 }
+/* Grilles de cartes produit (recherche, catalogue, catégorie, marque, favoris) : DEUX colonnes sur
+   téléphone. Avant, une seule carte géante par ligne (retour client du 01/12/2026). Les cartes sont
+   resserrées en conséquence ; rien ne change au-dessus de 600 px. */
+@media (max-width:600px){
+  .hfm-pgrid{ grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:10px !important; }
+  .hfm-pgrid .hfm-pcard-body{ padding:11px 11px 13px !important; gap:5px !important; }
+  .hfm-pgrid .hfm-pcard-brand{ font-size:9.5px !important; letter-spacing:.07em !important; }
+  .hfm-pgrid .hfm-pcard-name{ font-size:14px !important; line-height:1.25 !important; min-height:35px !important; overflow-wrap:anywhere; }
+  .hfm-pgrid .hfm-pcard-pricerow{ flex-wrap:wrap !important; gap:2px 6px !important; }
+  .hfm-pgrid .hfm-pcard-price{ font-size:16.5px !important; }
+  .hfm-pgrid .hfm-pcard-cta{ font-size:11.5px !important; padding:9px 6px !important; margin-top:8px !important; }
+  .hfm-pgrid .hfm-pcard-fav{ top:7px !important; left:7px !important; width:30px !important; height:30px !important; }
+  .hfm-pgrid .hfm-pcard-cmp{ top:42px !important; left:7px !important; width:30px !important; height:30px !important; }
+  .hfm-pgrid .hfm-pcard-quick{ top:7px !important; right:7px !important; width:30px !important; height:30px !important; }
+  .hfm-pgrid .hfm-pcard-rpps{ right:7px !important; bottom:7px !important; font-size:8px !important; letter-spacing:.05em !important; padding:3px 7px !important; }
+  .hfm-pgrid .hfm-pcard-stock{ left:7px !important; bottom:7px !important; font-size:9.5px !important; padding:3px 7px !important; }
+  /* Les deux pastilles ne tiennent pas côte à côte sur une demi-largeur : l'état du stock passe au-dessus. */
+  .hfm-pgrid .hfm-pcard-media:has(.hfm-pcard-rpps) .hfm-pcard-stock{ bottom:30px !important; }
+}
 @media (max-width:430px){
   .hfm-topbar{ font-size:10.5px !important; }
   .hfm-head{ padding:10px 14px !important; gap:9px !important; }
