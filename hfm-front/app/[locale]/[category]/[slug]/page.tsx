@@ -10,6 +10,7 @@ import { sanitizeCatalogHtml, structureDescription } from '@/lib/sanitize';
 import Chrome from '../../../components/Chrome';
 import Footer from '../../../components/Footer';
 import ProductDetail, { type ProductView } from '../../produit/[id]/ProductDetail';
+import { regulatoryTexts } from '@/lib/regulatory';
 import { type RelatedView } from '../../produit/[id]/RelatedSections';
 import { stockStatus, toCard } from '@/lib/cardModel';
 import type { ProductCard as ProductCardData } from '@/lib/ps';
@@ -232,6 +233,7 @@ export default async function ProductBySlugPage({ params, searchParams }: {
   const tc = await getTranslations('common');
   const id = String(p.id_product);
 
+  const regulatory = await regulatoryTexts(p.compliance, !!p.rpps_required);
   const view: ProductView = {
     id: Number(p.id_product),
     name: p.name ?? t('fallbackName'),
@@ -259,6 +261,9 @@ export default async function ProductBySlugPage({ params, searchParams }: {
     rpps_required: !!p.rpps_required,
     pro_medical_countries: Array.isArray(p.pro_medical_countries) ? (p.pro_medical_countries as string[]) : [],
     pro_rpps_countries: Array.isArray(p.pro_rpps_countries) ? (p.pro_rpps_countries as string[]) : undefined,
+    // Mentions réglementaires justifiées pour cette référence, déjà rédigées (lib/regulatory.ts). Sans
+    // mention justifiée, la propriété est absente : rien n'est affiché et rien ne part au navigateur.
+    ...(regulatory ? { regulatory } : {}),
     blocked_country: !!p.blocked_country,
     reviews: p.reviews ?? null,
     combinations: Array.isArray(p.combinations) ? p.combinations : [],

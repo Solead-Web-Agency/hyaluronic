@@ -39,6 +39,9 @@ export async function POST(req: NextRequest) {
     paid: 1,
     payment_method: 'Carte bancaire (Viva Wallet)',
     transaction_id: String(transactionId),
+    // Langue du client, scellée dans le paiement au départ (merchantTrns « …;lang:es ») : la commande
+    // créée par la notification part dans sa langue, comme au retour du client.
+    ...(/lang:([a-z]{2})/.exec(tx.merchantTrns || '') ? { locale: /lang:([a-z]{2})/.exec(tx.merchantTrns || '')![1] } : {}),
     // Montant encaissé (EUR, cf. return/route.ts) -> garde-fou montant côté bridge.
     amount_paid: tx.amount,
   }).catch(() => null);

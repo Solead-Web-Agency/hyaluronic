@@ -4,6 +4,7 @@ import { bridgeGet, bridgePost } from '@/lib/ps';
 import { signSession, getSessionUser, SESSION_COOKIE, type SessionUser } from '@/lib/session';
 import { NO_STORE } from '@/lib/cacheContract';
 import { idLangFor } from '@/lib/i18n-config';
+import { requestIdLang, requestLocale } from '@/lib/requestLocale';
 import { SITE_URL } from '@/lib/seo';
 import { clientIp, hitAll, LIMITS } from '@/lib/rateLimit';
 
@@ -98,7 +99,8 @@ export async function POST(req: NextRequest) {
   // invalide est signalé (n'expose rien sur l'existence d'un compte).
   if (action === 'forgot-password') {
     const email = String(body.email || '').trim();
-    const locale = String(body.locale || 'fr');
+    // Langue de la page d'où part la demande (l'e-mail de réinitialisation part dans cette langue).
+    const locale = requestLocale(req, body.locale);
     if (!EMAIL_RE.test(email)) {
       return NextResponse.json({ error: 'invalid_email' }, { status: 400, headers: NO_STORE });
     }
@@ -166,7 +168,7 @@ export async function POST(req: NextRequest) {
       password: String(body.password || ''),
       firstname: String(body.firstname || '').trim(),
       lastname: String(body.lastname || '').trim(),
-      id_lang: Number(body.id_lang) || idLangFor(String(body.locale || 'fr')),
+      id_lang: Number(body.id_lang) || requestIdLang(req, body.locale),
       profession,
       ...(company ? { company } : {}),
       ...(siret ? { siret } : {}),
@@ -178,6 +180,8 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === 'login' || action === 'register' || action === 'guest') {
+    // Commande en invité : la fiche client est créée dans la langue de la page (comme l'inscription).
+    if (action === 'guest' && !Number(payload.id_lang)) payload = { ...payload, id_lang: requestIdLang(req, body.locale) };
     const data = await bridgePost('customer', payload);
     const c = data?.customer;
     // login -> authenticated ; guest -> client présent (créé OU réutilisé en édition) ; register -> created.

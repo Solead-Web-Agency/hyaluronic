@@ -34,7 +34,6 @@ export default function BrandClient({ manu, products, facets }: { manu: Manu | n
           <div style={{ fontSize: '13px', color: '#B7E486', marginTop: '14px', fontWeight: 600 }}>{t('productsCount', { count })}</div>
         </div>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-          <div style={{ background: 'rgba(255,255,255,.10)', backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,.18)', borderRadius: '11px', padding: '14px 18px', color: '#fff', fontSize: '13px' }}>{t('directSourcing')}</div>
           <div style={{ background: 'rgba(255,255,255,.10)', backdropFilter: 'blur(10px)', WebkitBackdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,.18)', borderRadius: '11px', padding: '14px 18px', color: '#fff', fontSize: '13px' }}>{t('tracedLots')}</div>
         </div>
       </div>

@@ -12,6 +12,8 @@ import MobileBuyBar from './MobileBuyBar';
 import RelatedSections, { type RelatedView } from './RelatedSections';
 import ViewedProducts from '../../../components/ViewedProducts';
 import { pushViewed } from '@/lib/viewed';
+import type { ProductRegulatory } from '@/lib/regulatory';
+
 
 export type ProductView = {
   id: number;
@@ -36,6 +38,10 @@ export type ProductView = {
   // Pays (hors France) où ce produit exige un numéro de médecin à la commande, et pays à règle RPPS.
   pro_medical_countries?: string[];
   pro_rpps_countries?: string[];
+  // Mentions réglementaires JUSTIFIÉES pour cette référence, rédigées côté serveur (lib/regulatory.ts).
+  // null = aucune mention CE, classe ou « dispositif médical » n'est affichée (décision du 04/12/2026).
+  // Ces textes ne passent PAS par useTranslations : ils ne sont pas dans le dictionnaire du navigateur.
+  regulatory?: ProductRegulatory | null;
   // Produit interdit à la vente dans le pays du visiteur (règles par pays).
   blocked_country?: boolean;
   reviews: ProductReviews | null;
@@ -161,7 +167,9 @@ export default function ProductDetail({ product, related }: { product: ProductVi
     ...(product.ean13 ? [{ k: t('specEan'), v: product.ean13 }] : []),
     { k: t('specBrand'), v: product.brand || '—' },
     ...product.features.map((f) => ({ k: f.name, v: f.value })),
-    { k: t('specMarking'), v: t('specMarkingValue') },
+    // Marquage : seulement si le marquage CE est justifié pour cette référence (n° de l'organisme
+    // notifié s'il y en a un). Avant : « CE · ANSM » sur toutes les fiches, cosmétiques compris.
+    ...(product.regulatory?.marking ? [{ k: product.regulatory.marking.label, v: product.regulatory.marking.value }] : []),
   ];
 
   // Contenus générés par l'IA uniquement : pas de FAQ/composition/points génériques
@@ -182,6 +190,15 @@ export default function ProductDetail({ product, related }: { product: ProductVi
   // stock » globalement alors que la variante sélectionnée est épuisée).
   const status: StockStatus = combo ? comboStockStatus(combo) : product.availabilityState;
   const canBuy = !product.blocked_country && canBuyStatus(status);
+  // Mentions réglementaires : chacune seulement si elle est justifiée pour CETTE référence.
+  //  - « CE · classe X · MDR » : marquage CE justifié ET classe connue (la vraie classe, jamais « III » par défaut) ;
+  //  - lot / péremption et garantie cabinet : inchangés ;  - plus aucune mention EUDAMED.
+  const regulatory = product.regulatory ?? null;
+  const complianceLines = [
+    ...(regulatory?.ceLine ? [regulatory.ceLine] : []),
+    t('comp4'),
+    t('comp5'),
+  ];
   // Mention « produit réservé » selon le pays du visiteur (demande du 30/11/2026) : « numéro RPPS »
   // seulement en France et dans les DOM ; « numéro de médecin » dans les pays cochés sur le produit
   // (grille, colonne « Soumis à RPPS hors FR ») ; mention neutre ailleurs ou tant que le pays est inconnu.
@@ -383,20 +400,27 @@ export default function ProductDetail({ product, related }: { product: ProductVi
 
           {/* Encadré réglementaire dispositif médical : placé entre la réassurance (livraison) et la
               liste de conformité, à hauteur du bouton d'achat (demande client). */}
+          {/* [04/12/2026] Affiché seulement si la référence est un dispositif médical de classe connue.
+              Les phrases sur l'injection : seulement pour un produit injectable. Le paragraphe sur le
+              marquage CE : seulement si ce marquage est justifié. */}
+          {regulatory?.device ? (
           <div style={{ ...card, padding: '16px 20px', marginTop: '14px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6E7585" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" style={{ flex: 'none', marginTop: '2px' }} aria-hidden="true"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z" /><path d="M12 8v5M12 16.5v.5" /></svg>
             <div>
-              <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#2B2B2B' }}>{t('medDeviceTitle')}</div>
-              <p style={{ fontSize: '12.5px', lineHeight: 1.6, color: '#55606F', margin: '8px 0 0' }}>{t('medDeviceP1')}</p>
-              <p style={{ fontSize: '12.5px', lineHeight: 1.6, color: '#55606F', margin: '8px 0 0' }}>{t('medDeviceP2')}</p>
+              {/* « usage professionnel » et « réservé aux professionnels de santé » : seulement si le
+                  produit est soumis à RPPS (rpps_required) ; sinon le titre se limite à « Dispositif médical ». */}
+              <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#2B2B2B' }}>{regulatory.device.title}</div>
+              <p style={{ fontSize: '12.5px', lineHeight: 1.6, color: '#55606F', margin: '8px 0 0' }}>{regulatory.device.text}</p>
+              {regulatory.device.ce ? <p style={{ fontSize: '12.5px', lineHeight: 1.6, color: '#55606F', margin: '8px 0 0' }}>{regulatory.device.ce}</p> : null}
             </div>
           </div>
+          ) : null}
 
           {/* Conformité */}
           <div style={{ ...card, padding: '16px 20px', marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {/* comp2 (« livraison express UE 24h ») retiré : la promesse de livraison passe
                 uniquement par <DeliveryPromise>. */}
-            {[t('comp1'), t('comp3'), t('comp4'), t('comp5')].map((line, i) => (
+            {complianceLines.map((line, i) => (
               <div key={i} style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', fontSize: '13px', color: '#3A3A36' }}>
                 <span style={{ color: '#5E8E1F', flex: 'none', fontSize: '13px', lineHeight: 1.5 }}>✓</span>{line}
               </div>

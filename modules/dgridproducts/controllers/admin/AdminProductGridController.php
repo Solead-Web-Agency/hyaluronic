@@ -552,6 +552,9 @@ class AdminProductGridController extends ModuleAdminController
             // [HFM] Marquage « réservé aux praticiens » en lot.
             'rppsOn' => array('text' => 'Marquer « soumis à RPPS »', 'icon' => 'icon-check'),
             'rppsOff' => array('text' => 'Retirer « soumis à RPPS »', 'icon' => 'icon-remove'),
+            // [HFM 03/12/2026] Pays « soumis à RPPS hors FR » pour tous les produits cochés : ouvre la
+            // liste des pays (views/js/hfm_rpps_countries.js), sans rechargement de la page.
+            'rppsCountries' => array('text' => 'Pays « soumis à RPPS hors FR »…', 'icon' => 'icon-globe'),
         );
         $this->module->getContent();
 
@@ -835,9 +838,15 @@ class AdminProductGridController extends ModuleAdminController
         if (Module::isEnabled('fdlots') && file_exists(_PS_MODULE_DIR_ . 'fdlots/views/js/lots.js')) {
             $this->context->controller->addJS(_MODULE_DIR_ . 'fdlots/views/js/lots.js');
         }
-        $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/hfm_scan.js');
+        // [HFM 03/12/2026] Adresse des scripts suivie de la date du fichier (?v=…) : le serveur laisse les
+        // navigateurs garder un script 7 jours ; sans cela, une nouvelle version n'arrivait pas chez
+        // l'utilisateur (action groupée « pays » sans effet chez le client le 03/12).
+        $hfmJs = function ($file) {
+            return _MODULE_DIR_ . 'dgridproducts/views/js/' . $file . '?v=' . (int) @filemtime(_PS_MODULE_DIR_ . 'dgridproducts/views/js/' . $file);
+        };
+        $this->context->controller->addJS($hfmJs('hfm_scan.js'));
         // [HFM 30/11/2026] Colonne « Soumis à RPPS hors FR » : liste de pays à choix multiple.
-        $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/hfm_rpps_countries.js');
+        $this->context->controller->addJS($hfmJs('hfm_rpps_countries.js'));
         $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/tree_custom.js');
         $this->context->controller->addJS(_MODULE_DIR_ . 'dgridproducts/views/js/vendor/jquery.select2.js');
         if (version_compare(_PS_VERSION_, '1.6', '<')) {
@@ -2426,6 +2435,68 @@ class AdminProductGridController extends ModuleAdminController
             return strcoll($a['name'], $b['name']);
         });
         die(json_encode(array('countries' => $out), JSON_UNESCAPED_UNICODE));
+    }
+
+    /**
+     * [HFM 03/12/2026] Pays « soumis à RPPS hors FR » pour PLUSIEURS produits à la fois.
+     * $mode : add (ajoute ces pays à ceux déjà cochés), replace (la liste devient ces pays),
+     * remove (retire ces pays). Renvoie [id_product => liste des pays enregistrée].
+     */
+    protected function hfmBulkCountries(array $ids, array $isos, $mode)
+    {
+        $wanted = array();
+        foreach ($isos as $iso) {
+            $iso = Tools::strtoupper(trim((string) $iso));
+            if (preg_match('/^[A-Z]{2}$/', $iso)) {
+                $wanted[$iso] = true;
+            }
+        }
+        $wanted = array_keys($wanted);
+        $out = array();
+        foreach (array_slice(array_unique(array_map('intval', $ids)), 0, 2000) as $idProduct) {
+            if ($idProduct <= 0 || !(int) Db::getInstance()->getValue('SELECT 1 FROM `' . _DB_PREFIX_ . 'product` WHERE id_product = ' . $idProduct, false)) {
+                continue;
+            }
+            $current = HfmProRules::medicalCountries($idProduct);
+            if ($mode === 'replace') {
+                $next = $wanted;
+            } elseif ($mode === 'remove') {
+                $next = array_values(array_diff($current, $wanted));
+            } else {
+                $next = array_values(array_unique(array_merge($current, $wanted)));
+            }
+            $out[$idProduct] = HfmProRules::setMedicalCountries($idProduct, $next);
+        }
+        return $out;
+    }
+
+    /** Action groupée : pays « soumis à RPPS hors FR » pour les produits cochés. */
+    public function ajaxProcessSetRppsCountriesBulk()
+    {
+        header('Content-Type: application/json; charset=utf-8');
+        if (!$this->hfmProRulesReady()) {
+            die(json_encode(array('error' => 'Module hfmstorefront indisponible.')));
+        }
+        $mode = (string) Tools::getValue('mode');
+        if (!in_array($mode, array('add', 'replace', 'remove'), true)) {
+            die(json_encode(array('error' => 'Choix invalide.')));
+        }
+        $ids = array_filter(explode(',', (string) Tools::getValue('ids')));
+        $isos = array_filter(explode(',', (string) Tools::getValue('countries')));
+        if (!$ids) {
+            die(json_encode(array('error' => 'Aucun produit coché.')));
+        }
+        if (!$isos && $mode !== 'replace') {
+            die(json_encode(array('error' => 'Cochez au moins un pays.')));
+        }
+        $results = $this->hfmBulkCountries($ids, $isos, $mode);
+        die(json_encode(array('results' => $results, 'updated' => count($results))));
+    }
+
+    /** Sans JavaScript, l'action groupée arrive ici : rien n'est modifié, on explique quoi faire. */
+    protected function processBulkRppsCountries()
+    {
+        $this->warnings[] = 'Pays « soumis à RPPS hors FR » : la fenêtre de choix des pays ne s\'est pas ouverte. Rechargez la page (Ctrl + F5) puis recommencez.';
     }
 
     /** Enregistre la liste des pays d'un produit (liste vide = aucun pays). */

@@ -3,6 +3,7 @@ import { bridgeGet, bridgePost } from '@/lib/ps';
 import { getSessionUser } from '@/lib/session';
 import { NO_STORE } from '@/lib/cacheContract';
 import { visitorIp } from '@/lib/geoip';
+import { detectLocale, knownIdLang } from '@/lib/requestLocale';
 
 // Tunnel de commande : nécessite une session. L'id_customer est injecté côté serveur ;
 // le bridge vérifie ensuite l'appartenance du panier + client+adresse+transporteur avant validateOrder().
@@ -22,6 +23,9 @@ export async function GET(req: NextRequest) {
     const v = sp.get(k);
     if (v) params[k] = v;
   }
+  // Langue de la page (libellés des transporteurs, etc.).
+  const idLang = knownIdLang(req);
+  if (idLang && !params.id_lang) params.id_lang = idLang;
   const user = await getSessionUser();
   if (user) params.id_customer = user.id_customer;
   return NextResponse.json(await bridgeGet('checkout', params), { headers: NO_STORE });
@@ -55,9 +59,14 @@ export async function POST(req: NextRequest) {
   if (action === 'pro-declaration' || action === 'pro-medical' || action === 'order') {
     forwarded.client_ip = visitorIp(req.headers);
   }
-  if (action === 'order' && !forwarded.locale) {
-    const loc = req.cookies.get('NEXT_LOCALE')?.value || '';
-    if (/^[a-z]{2}$/.test(loc)) forwarded.locale = loc;
+  // Langue du client : celle envoyée par la page, sinon celle de la page d'où part l'appel. Le pont
+  // crée la commande dans cette langue (confirmation, facture) et y aligne le panier.
+  const locale = detectLocale(req, forwarded.locale);
+  if (locale) {
+    forwarded.locale = locale;
+    if (!Number(forwarded.id_lang)) forwarded.id_lang = knownIdLang(req, locale);
+  } else {
+    delete forwarded.locale;
   }
   return NextResponse.json(await bridgePost('checkout', forwarded), { headers: NO_STORE });
 }

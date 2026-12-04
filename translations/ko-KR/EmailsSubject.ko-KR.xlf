@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" version="1.2">
+  <file original="Emails.Subject.xlf" source-language="en" target-language="ko" datatype="plaintext">
+    <body>
+      <trans-unit id="10e7889bf2e6fd95e25936d2c11e92be" approved="yes">
+        <source>New credit slip regarding your order</source>
+        <target state="final">주문 환불이 완료되었습니다</target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

@@ -68,4 +68,10 @@ export const LEGACY_PAGES: Record<string, string> = {
   '/ja/お問合せ': '/ja/contact',
   '/ja/ベストセラー': '/ja/catalogue?filter=best',
   '/ja/住所': '/ja/compte',
+  // [04/12/2026] Slugs japonais partagés par plusieurs produits (une seule fiche répondait, la plus
+  // récente). Chaque produit a repris son slug anglais ; l'ancienne adresse commune renvoie vers la
+  // fiche qu'elle affichait jusque-là. Cible par identifiant : elle suit le slug s'il change encore.
+  '/ja/mccm/biphasic-21-200ml-mccm': '/ja/produit/300',
+  '/ja/dives/dives-1ml': '/ja/produit/6331',
+  '/ja/accueil/simildiet-': '/ja/produit/6410',
 };

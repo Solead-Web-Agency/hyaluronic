@@ -20,6 +20,7 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
         if (!$this->cartAccessAllowed($cart)) {
             return ['error' => 'forbidden'];
         }
+        $this->syncCartLanguage($cart);
         return $this->cartPayload($cart);
     }
 
@@ -34,6 +35,7 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
             return ['error' => 'forbidden'];
         }
         $this->attachCustomer($cart);
+        $this->syncCartLanguage($cart);
         $action = (string) $this->in('action', 'add');
 
         if ($action === 'attach') {
@@ -98,6 +100,38 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
         return $cart;
     }
 
+    /**
+     * [04/12/2026] Le panier prend la langue de la page du visiteur. Avant, tous les paniers, donc
+     * toutes les commandes, étaient créés en français et les confirmations partaient en français,
+     * alors que 7 commandes sur 10 sont livrées hors de France.
+     *
+     * La langue du visiteur arrive dans `cart_lang`, envoyé par le front SEULEMENT quand il la connaît
+     * (page d'où part l'appel). On ne se fie pas à `id_lang` : le front le met à 1 (français) par
+     * défaut sur tous ses appels, y compris ses appels internes (départ de paiement…), ce qui
+     * repasserait le panier en français. Appelé APRÈS le contrôle d'appartenance du panier.
+     */
+    protected function visitorLang()
+    {
+        $idLang = (int) $this->in('cart_lang');
+        if ($idLang <= 0) {
+            return 0;
+        }
+        return (bool) Db::getInstance()->getValue(
+            'SELECT 1 FROM `' . _DB_PREFIX_ . 'lang` WHERE id_lang = ' . $idLang . ' AND active = 1',
+            false
+        ) ? $idLang : 0;
+    }
+
+    protected function syncCartLanguage(Cart $cart)
+    {
+        $idLang = $this->visitorLang();
+        if ($idLang <= 0 || !Validate::isLoadedObject($cart) || (int) $cart->id_lang === $idLang) {
+            return;
+        }
+        $cart->id_lang = $idLang;
+        $cart->update();
+    }
+
     protected function loadOrCreateCart()
     {
         $idCart = (int) $this->in('id_cart');
@@ -108,7 +142,7 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
             }
         }
         $cart = new Cart();
-        $cart->id_lang = (int) ($this->context->language->id);
+        $cart->id_lang = $this->visitorLang() ?: (int) ($this->context->language->id);
         $cart->id_currency = (int) ($this->context->currency->id);
         $cart->id_shop = (int) $this->context->shop->id;
         $cart->id_shop_group = (int) $this->context->shop->id_shop_group;

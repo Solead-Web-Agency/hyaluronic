@@ -543,6 +543,21 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         // Le tunnel client (paid absent) conserve, lui, le gate anti-IDOR complet.
         $isPaidPsp = ((int) $this->in('paid') === 1 && trim((string) $this->in('transaction_id')) !== '');
         $cart = $this->loadCart(!$isPaidPsp);
+        // [04/12/2026] Langue de la commande = langue du client au moment de commander (`locale`, posée
+        // par les routes du front : page du tunnel, ou langue scellée dans le paiement pour les retours
+        // et notifications Viva / PayPal / Amazon). Couvre les paniers créés avant ce correctif, tous
+        // en français : la confirmation et la facture partent dans la langue du client.
+        $orderIso = Tools::strtolower(trim((string) $this->in('locale')));
+        if (preg_match('/^[a-z]{2}$/', $orderIso)) {
+            $orderLang = (int) Db::getInstance()->getValue(
+                'SELECT id_lang FROM `' . _DB_PREFIX_ . 'lang` WHERE iso_code = \'' . pSQL($orderIso) . '\' AND active = 1',
+                false
+            );
+            if ($orderLang > 0 && (int) $cart->id_lang !== $orderLang && !(int) Order::getIdByCartId((int) $cart->id)) {
+                $cart->id_lang = $orderLang;
+                $cart->update();
+            }
+        }
         if (!$cart->id_customer || !$cart->id_address_delivery || !$cart->id_carrier) {
             if ($isPaidPsp) {
                 $this->alertPaidWithoutOrder($cart, 'cart_incomplete', 'client, adresse ou transporteur manquant sur le panier');

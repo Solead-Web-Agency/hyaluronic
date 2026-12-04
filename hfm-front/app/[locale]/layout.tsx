@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation';
 import { hasLocale, NextIntlClientProvider } from 'next-intl';
-import { setRequestLocale } from 'next-intl/server';
+import { getMessages, setRequestLocale } from 'next-intl/server';
 import { routing } from '@/i18n/routing';
 import { isRtl } from '@/lib/i18n-config';
 import { StoreProvider } from '../store';
@@ -64,6 +64,13 @@ export default async function LocaleLayout({
   // Active le rendu statique pour cette locale.
   setRequestLocale(locale);
 
+  // Dictionnaire envoyé au navigateur : tout SAUF l'espace « regulatory » (CE, classe, bloc « dispositif
+  // médical »). Ces textes sont rédigés côté serveur et ne partent que sur les fiches où ils s'affichent
+  // (lib/regulatory.ts) : ils ne doivent plus figurer dans le code source des autres pages.
+  const clientMessages = Object.fromEntries(
+    Object.entries(await getMessages()).filter(([namespace]) => namespace !== 'regulatory'),
+  );
+
   return (
     <html lang={locale} dir={isRtl(locale) ? 'rtl' : 'ltr'} suppressHydrationWarning>
       <head>
@@ -95,7 +102,7 @@ export default async function LocaleLayout({
             />
           </noscript>
         ) : null}
-        <NextIntlClientProvider>
+        <NextIntlClientProvider messages={clientMessages}>
           <StoreProvider>
             <WishlistProvider>{children}</WishlistProvider>
             <CompareBar />

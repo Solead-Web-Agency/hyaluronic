@@ -1055,11 +1055,10 @@ class Hfmstorefront extends PaymentModule
         $d = HfmProRules::forOrder($idOrder) ?: [];
         $pro = $this->orderProData($order);
         $proProducts = $this->orderProProducts($order);
-        if (!$d && $pro['rpps'] === '' && !$pro['attestation'] && $pro['pro_doc'] === '') {
-            if (!$proProducts) {
-                return '';
-            }
-        }
+        // [03/12/2026] Commande sans rien de « pro » (aucun produit soumis à RPPS, aucune déclaration,
+        // aucun numéro connu) : avant, pas de bloc du tout. L'équipe veut pouvoir enregistrer le RPPS
+        // d'un client sur N'IMPORTE QUELLE commande -> bloc réduit au formulaire de saisie.
+        $compact = !$d && $pro['rpps'] === '' && !$pro['attestation'] && $pro['pro_doc'] === '' && !$proProducts;
 
         $dash = '—';
         $e = function ($v) use ($dash) {
@@ -1164,14 +1163,20 @@ class Hfmstorefront extends PaymentModule
 
         $html = '<div class="card mb-2" id="hfm-pro"><div class="card-header"><h3 class="card-header-title">'
             . '<i class="material-icons">verified_user</i> Déclaration professionnelle</h3></div>'
-            . '<div class="card-body">' . $flash . '<table class="table table-sm mb-0">';
-        foreach ($rows as $k => $v) {
-            $html .= '<tr><th style="width:220px">' . htmlspecialchars($k, ENT_QUOTES, 'UTF-8') . '</th><td>' . $v . '</td></tr>';
+            . '<div class="card-body">' . $flash;
+        if ($compact) {
+            $html .= '<p class="mb-0" style="color:#55606F">Aucun produit de cette commande n\'est soumis à RPPS et aucun numéro n\'est enregistré pour ce client. '
+                . 'Vous pouvez tout de même le renseigner ci-dessous.</p>';
+        } else {
+            $html .= '<table class="table table-sm mb-0">';
+            foreach ($rows as $k => $v) {
+                $html .= '<tr><th style="width:220px">' . htmlspecialchars($k, ENT_QUOTES, 'UTF-8') . '</th><td>' . $v . '</td></tr>';
+            }
+            if (trim((string) ($d['text'] ?? '')) !== '') {
+                $html .= '<tr><th>Texte accepté</th><td style="font-size:12px;color:#55606F;">' . $e($d['text']) . '</td></tr>';
+            }
+            $html .= '</table>';
         }
-        if (trim((string) ($d['text'] ?? '')) !== '') {
-            $html .= '<tr><th>Texte accepté</th><td style="font-size:12px;color:#55606F;">' . $e($d['text']) . '</td></tr>';
-        }
-        $html .= '</table>';
 
         // Formulaire : renseigner ou corriger le RPPS du client (remplace la note dans le champ « Autre »
         // de l'adresse). Enregistré sur la commande, sur le compte du client et par e-mail.

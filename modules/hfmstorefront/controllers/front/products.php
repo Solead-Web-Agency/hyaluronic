@@ -155,6 +155,12 @@ class HfmstorefrontProductsModuleFrontController extends HfmStorefrontApiControl
             if ($this->slugFromOtherLang && is_array($res) && isset($res['product']) && is_array($res['product'])) {
                 $res['product']['slug_from_other_lang'] = true;
             }
+            // [04/12/2026] Mentions réglementaires (CE, classe, EUDAMED, injectable) : lues à chaque appel,
+            // hors du cache de la fiche, pour qu'une saisie soit prise en compte tout de suite. null = le
+            // site n'affiche aucune de ces mentions (lib/compliance.php).
+            if (is_array($res) && isset($res['product']) && is_array($res['product'])) {
+                $res['product']['compliance'] = HfmCompliance::forProduct($idProduct);
+            }
             return $res;
         }
 
