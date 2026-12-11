@@ -463,26 +463,23 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         }
     }
 
-    /** Professions de l'Annuaire Santé admises pour les produits soumis à RPPS (décision client du 26/11/2026). */
-    protected function allowedRppsProfessions()
-    {
-        $raw = (string) Configuration::get('HFM_RPPS_PROFESSIONS');
-        if (trim($raw) === '') {
-            $raw = 'Médecin,Chirurgien-Dentiste,Pharmacien';
-        }
-        return array_values(array_filter(array_map('trim', explode(',', $raw))));
-    }
-
     /**
      * [30/11/2026] Contrôle du RPPS au moment de la commande : numéro toujours présent dans l'Annuaire
      * Santé ? profession admise ? Sinon : journal + e-mail à la boutique (une fois par commande).
-     * Un ADELI (9 chiffres) ou une attestation sans numéro ne sont pas vérifiables : rien n'est envoyé.
+     * [10/12/2026] Le tunnel bloque désormais AVANT le paiement (rppsStatus). Ce contrôle après création
+     * ne sert plus que de filet : commande déjà encaissée créée malgré un numéro absent ou refusé.
      */
-    /** Problème détecté sur un RPPS (texte), ou chaîne vide s'il est en règle ou non vérifiable. */
+    /** Problème détecté sur le RPPS d'une commande (texte), ou chaîne vide s'il est en règle. */
     protected function rppsProblem($rpps)
     {
         $rpps = preg_replace('/\s+/', '', (string) $rpps);
-        if (!preg_match('/^\d{11}$/', $rpps) || !$this->rppsRegistryTableExists()) {
+        if ($rpps === '') {
+            return "Aucun numéro RPPS n'est enregistré pour cette commande.";
+        }
+        if (!$this->isValidRpps($rpps)) {
+            return "Le numéro enregistré ($rpps) n'est pas un numéro RPPS valide (11 chiffres).";
+        }
+        if (!$this->rppsRegistryUsable()) {
             return '';
         }
         $info = $this->rppsRegistryInfo($rpps);
@@ -621,32 +618,33 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
             }
         }
 
-        // Contrôle RPPS (pays à règle « rpps ») : si le panier contient un produit réservé aux praticiens,
-        // on exige un numéro au FORMAT permissif (9-13 chiffres). La validité réelle est confirmée
-        // en back-office via une annotation sur la commande (cf. plus bas). Pas de blocage registre.
+        // Contrôle RPPS (pays à règle « rpps », la France) : si le panier contient un produit réservé aux
+        // praticiens, un numéro RPPS est OBLIGATOIRE et il est VÉRIFIÉ dans l'Annuaire Santé (présent,
+        // profession admise). [10/12/2026] Règle rappelée par le client après la commande 51778 : avant,
+        // une attestation sur l'honneur sans numéro suffisait, et un numéro absent de l'annuaire passait.
         $orderRpps = '';
         if ($proRule === HfmProRules::RULE_RPPS) {
             $idCust = (int) $cart->id_customer;
-            $orderRpps = trim((string) $this->in('rpps'));
-            if ($orderRpps !== '' && $this->isValidRpps($orderRpps)) {
-                $this->setCustomerRpps($idCust, $orderRpps);
-            } else {
-                $orderRpps = $this->getCustomerRpps($idCust);
+            $sentRpps = preg_replace('/\s+/', '', (string) $this->in('rpps'));
+            if ($sentRpps !== '' && $this->rppsStatus($sentRpps) === 'ok') {
+                $this->setCustomerRpps($idCust, $sentRpps);
             }
-            // Alternative au numéro : attestation "professionnel de santé" (réduit la friction).
-            if ((int) $this->in('pro_attestation') === 1) {
-                $this->setCustomerProAttestation($idCust, 1);
+            // Numéro retenu : celui du compte, sinon celui mémorisé pour cet e-mail (commande en invité).
+            $proData = $this->resolveProData($idCust);
+            $orderRpps = (string) $proData['rpps'];
+            $rppsState = $orderRpps === '' ? 'rpps_required' : $this->rppsStatus($orderRpps);
+            // Le client vient de saisir un numéro refusé : c'est ce refus-là qu'on lui explique.
+            if ($rppsState !== 'ok' && $sentRpps !== '') {
+                $rppsState = $this->rppsStatus($sentRpps);
             }
-            // Exigence satisfaite par un RPPS valide OU une attestation pro (la validité réelle
-            // est confirmée en back-office via la bannière/annotation de commande).
-            if (!$this->proRequirementMet($idCust)) {
+            if ($rppsState !== 'ok') {
                 // [30/11/2026] Comme pour les autres contrôles : jamais de refus sur une commande DÉJÀ
-                // encaissée (sinon : client débité, aucune commande). Elle est créée et tracée ; le bloc
-                // « Déclaration professionnelle » du back-office montre qu'aucun RPPS n'est enregistré.
+                // encaissée (sinon : client débité, aucune commande). Elle est créée, tracée, et la boutique
+                // est alertée par e-mail (recheckRppsForOrder) avant d'expédier.
                 if (!$isPaidPsp) {
-                    return ['error' => 'rpps_required', 'detail' => 'numéro RPPS (11 chiffres) ou ADELI (9 chiffres) ou attestation professionnelle requis'];
+                    return ['error' => $rppsState, 'detail' => 'numéro RPPS (11 chiffres) présent dans l\'Annuaire Santé requis'];
                 }
-                PrestaShopLogger::addLog('HFM checkout: commande encaissée sans RPPS ni attestation, cart=' . (int) $cart->id, 2);
+                PrestaShopLogger::addLog('HFM checkout: commande encaissée sans RPPS vérifié (' . $rppsState . '), cart=' . (int) $cart->id, 3);
             }
         }
         // Idempotence : si une commande existe déjà pour ce panier (ex. retour + webhook), on la renvoie.
@@ -813,7 +811,7 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         // compte ou d'une commande précédente (demande client : praticien radié entre-temps). La commande
         // n'est pas bloquée : la boutique est alertée et contrôle avant d'expédier.
         if ($proRule === HfmProRules::RULE_RPPS && Validate::isLoadedObject($order)) {
-            $this->recheckRppsForOrder($order, $customer, $orderRpps !== '' ? $orderRpps : $this->getCustomerRpps((int) $customer->id));
+            $this->recheckRppsForOrder($order, $customer, $orderRpps);
         }
 
         // Rattachement "pro" (RPPS / attestation / justificatif) :

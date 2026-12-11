@@ -75,9 +75,9 @@ const KNOWN_ERROR_CODES = new Set([
 // Professions proposées à l'inscription (contrat bridge `customer` action=register).
 const PROFESSIONS = ['medecin', 'chirurgien-dentiste', 'pharmacien', 'infirmier', 'autre'] as const;
 
-// RPPS = 11 chiffres avec clé de Luhn (même contrôle que le bridge) ; ADELI = 9 chiffres.
+// RPPS = 11 chiffres avec clé de Luhn (même contrôle que le bridge). Plus d'ADELI à 9 chiffres
+// depuis le 10/12/2026 : aucun annuaire ne permet de le vérifier.
 function validRpps(v: string): boolean {
-  if (/^\d{9}$/.test(v)) return true;
   if (!/^\d{11}$/.test(v)) return false;
   let sum = 0;
   for (let i = 0; i < 11; i++) {

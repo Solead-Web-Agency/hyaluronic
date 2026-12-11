@@ -438,6 +438,10 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
             // Produits réservés aux pros : la règle dépend du pays de livraison (lib/pro_rules.php).
             // RPPS seulement là où la règle l'exige (France) ; ailleurs en Europe, déclaration sur l'honneur.
             'rpps_required' => $proRule === HfmProRules::RULE_RPPS,
+            // [10/12/2026] RPPS du client vérifié dans l'annuaire (règle « rpps » seulement). Lu par les
+            // routes de paiement du front : aucun paiement n'est ouvert sans numéro vérifié.
+            'pro_rpps_ok' => $proRule === HfmProRules::RULE_RPPS && (int) $cart->id_customer > 0
+                && $this->proRequirementMet((int) $cart->id_customer),
             'pro_rule' => $proRule,
             'pro_products' => $proProducts,
             'pro_declared' => ($proRule === HfmProRules::RULE_DECLARATION && HfmProRules::declarationForCart((int) $cart->id) !== null)

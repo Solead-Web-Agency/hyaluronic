@@ -325,12 +325,65 @@ abstract class HfmStorefrontApiController extends ModuleFrontController
     {
         $rpps = preg_replace('/\s+/', '', (string) $rpps);
         // RPPS : 11 chiffres dont une clé de Luhn (vérifié sur le registre officiel : 100 % des
-        // numéros la respectent). ADELI : 9 chiffres. Avant, 9 à 13 chiffres quelconques passaient
-        // (« 12345678901 » enregistré par l'audit du 27/10, P0-3).
-        if (preg_match('/^\d{11}$/', $rpps)) {
-            return $this->luhnValid($rpps);
+        // numéros la respectent). Avant, 9 à 13 chiffres quelconques passaient (« 12345678901 »
+        // enregistré par l'audit du 27/10, P0-3).
+        // [10/12/2026] Plus d'ADELI à 9 chiffres : aucun annuaire ne permet de le vérifier, or le
+        // client exige un numéro contrôlé (« RPPS obligatoire avec vérification sur la base »).
+        return (bool) preg_match('/^\d{11}$/', $rpps) && $this->luhnValid($rpps);
+    }
+
+    /** Professions de l'Annuaire Santé admises pour les produits soumis à RPPS (décision client du 26/11/2026). */
+    protected function allowedRppsProfessions()
+    {
+        $raw = (string) Configuration::get('HFM_RPPS_PROFESSIONS');
+        if (trim($raw) === '') {
+            $raw = 'Médecin,Chirurgien-Dentiste,Pharmacien';
         }
-        return (bool) preg_match('/^\d{9}$/', $rpps);
+        return array_values(array_filter(array_map('trim', explode(',', $raw))));
+    }
+
+    /** L'annuaire importé est-il exploitable (table présente et non vide) ? */
+    protected function rppsRegistryUsable()
+    {
+        static $usable = null;
+        if ($usable === null) {
+            $usable = $this->rppsRegistryTableExists()
+                // (Db::getValue ajoute lui-même « LIMIT 1 » : ne pas l'écrire ici, la requête échouerait.)
+                && (bool) Db::getInstance()->getValue('SELECT 1 FROM `' . _DB_PREFIX_ . 'hfm_rpps_registry`', false);
+        }
+        return $usable;
+    }
+
+    /**
+     * [10/12/2026] Verdict sur un numéro RPPS, BLOQUANT dans le tunnel français (règle rappelée par le
+     * client le 10/12 : « le RPPS est obligatoire pour valider la commande, avec vérification sur la
+     * base des RPPS ») :
+     *   'ok'              : 11 chiffres, clé valide, présent dans l'annuaire, profession admise ;
+     *   'invalid_rpps'    : vide ou mal formé ;
+     *   'rpps_not_found'  : absent de l'Annuaire Santé ;
+     *   'rpps_profession' : présent, mais profession non admise (HFM_RPPS_PROFESSIONS).
+     * Seule exception : annuaire absent ou vide (panne technique) -> on ne bloque pas toute la boutique,
+     * le format fait foi et l'anomalie est journalisée.
+     */
+    protected function rppsStatus($rpps)
+    {
+        $rpps = preg_replace('/\s+/', '', (string) $rpps);
+        if (!$this->isValidRpps($rpps)) {
+            return 'invalid_rpps';
+        }
+        if (!$this->rppsRegistryUsable()) {
+            static $logged = false;
+            if (!$logged) {
+                $logged = true;
+                PrestaShopLogger::addLog('HFM RPPS: annuaire absent ou vide, numéro accepté sur son seul format', 3);
+            }
+            return 'ok';
+        }
+        $info = $this->rppsRegistryInfo($rpps);
+        if (!$info) {
+            return 'rpps_not_found';
+        }
+        return in_array(trim((string) $info['profession']), $this->allowedRppsProfessions(), true) ? 'ok' : 'rpps_profession';
     }
 
     /**
@@ -491,8 +544,10 @@ abstract class HfmStorefrontApiController extends ModuleFrontController
      */
     protected function proRequirementMet($idCustomer)
     {
+        // [10/12/2026] Seul un RPPS vérifié dans l'annuaire satisfait l'exigence. L'attestation sur
+        // l'honneur sans numéro ne compte plus (commande 51778 passée ainsi le 07/12).
         $d = $this->resolveProData($idCustomer);
-        return $this->isValidRpps($d['rpps']) || (int) $d['attestation'] === 1;
+        return $this->rppsStatus($d['rpps']) === 'ok';
     }
 
     /**

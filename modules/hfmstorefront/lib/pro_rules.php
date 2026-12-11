@@ -53,6 +53,11 @@ class HfmProRules
         if ($iso === '') {
             return self::RULE_PENDING;
         }
+        // [10/12/2026] « Corse (France) » est une entrée de pays à part (code « cos ») : même règle que
+        // la France. Sans cette ligne, une livraison en Corse n'était soumise à aucun contrôle.
+        if ($iso === 'COS') {
+            $iso = 'FR';
+        }
         if (in_array($iso, self::countryList('HFM_PRO_FORBIDDEN_COUNTRIES'), true)) {
             return self::RULE_FORBIDDEN;
         }

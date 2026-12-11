@@ -30,6 +30,12 @@ export async function POST(req: NextRequest) {
   if (cart?.pro_rule === 'medical_id' && !cart?.pro_declared) {
     return NextResponse.json({ error: 'pro_medical_required' }, { status: 409 });
   }
+  // RPPS exigé (livraison en France, produit réservé aux praticiens) : aucun paiement n'est ouvert tant
+  // que le pont ne voit pas, pour ce client, un numéro RPPS vérifié dans l'Annuaire Santé
+  // ([10/12/2026] contrôle côté serveur, le navigateur ne fait pas foi).
+  if (cart?.rpps_required && !cart?.pro_rpps_ok) {
+    return NextResponse.json({ error: 'rpps_required' }, { status: 409 });
+  }
   await recordProConsent(req.headers, id_cart, user.id_customer, locale);
 
   try {

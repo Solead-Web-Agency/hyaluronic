@@ -14,8 +14,7 @@ const PROFESSIONS = new Set(['medecin', 'chirurgien-dentiste', 'pharmacien', 'in
 
 // RPPS = 11 chiffres avec clé de Luhn (même contrôle que le bridge) ; ADELI = 9 chiffres.
 function validRpps(v: string): boolean {
-  if (/^\d{9}$/.test(v)) return true;
-  if (!/^\d{11}$/.test(v)) return false;
+  if (!/^\d{11}$/.test(v)) return false; // RPPS seul : plus d'ADELI à 9 chiffres (10/12/2026)
   let sum = 0;
   for (let i = 0; i < 11; i++) {
     let d = Number(v[10 - i]);

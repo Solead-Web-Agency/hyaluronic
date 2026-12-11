@@ -33,6 +33,11 @@ export async function GET(req: NextRequest) {
   if (cart?.pro_rule === 'medical_id' && !cart?.pro_declared) {
     return NextResponse.redirect(`${BASE}/${lang}/checkout`, { status: 303 });
   }
+  // RPPS exigé (livraison en France) : pas de paiement sans numéro RPPS vérifié dans l'Annuaire Santé
+  // ([10/12/2026] contrôle côté serveur). Retour au tunnel, qui demande le numéro.
+  if (cart?.rpps_required && !cart?.pro_rpps_ok) {
+    return NextResponse.redirect(`${BASE}/${lang}/checkout`, { status: 303 });
+  }
   await recordProConsent(req.headers, id_cart, user.id_customer, lang);
 
   const resultUrl = `${BASE}/api/payment/amazon/return?cart=${id_cart}&lang=${lang}`;

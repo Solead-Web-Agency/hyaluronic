@@ -67,8 +67,7 @@ const FR_VAT_TERRITORY = new Set(['FR', 'cos', 'MC']);
 const EU_ISO = new Set(['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE']);
 // E-mail : contrôle de forme minimal côté front (le bridge revalide).
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-// RPPS = 11 chiffres, ADELI = 9 chiffres.
-const RPPS_RE = /^(\d{9}|\d{11})$/;
+const RPPS_RE = /^\d{11}$/; // RPPS : 11 chiffres (plus d'ADELI à 9 chiffres depuis le 10/12/2026)
 // Bloc « montant HT en gros + soit X € TTC dessous » (règle M2).
 const ttcLine: React.CSSProperties = { display: 'block', fontSize: '11px', fontWeight: 500, color: '#8A8170', marginTop: '2px', whiteSpace: 'nowrap' };
 const errText: React.CSSProperties = { display: 'block', fontSize: '12px', color: MISSING_RED, marginTop: '6px', lineHeight: 1.45 };
@@ -188,22 +187,24 @@ export default function CheckoutClient() {
   const [acceptedTerms, setAcceptedTerms] = useState(false); // CGV + politique de confidentialité (obligatoire)
   const [totals, setTotals] = useState<Totals | null>(null);
 
-  // RPPS / ADELI — requis seulement si le panier contient un produit réservé praticiens.
+  // RPPS — requis seulement si le panier contient un produit réservé praticiens (livraison en France).
+  // [10/12/2026] Règle rappelée par le client après la commande 51778 : le numéro est OBLIGATOIRE et
+  // VÉRIFIÉ par le pont dans l'Annuaire Santé (présent, profession admise). Avant, une attestation sur
+  // l'honneur sans numéro suffisait, et un numéro absent de l'annuaire passait.
   const [rpps, setRpps] = useState('');
   const [rppsInfo, setRppsInfo] = useState<{ nom?: string; prenom?: string; profession?: string } | null>(null);
   const [rppsChecking, setRppsChecking] = useState(false);
-  const [rppsSoftNote, setRppsSoftNote] = useState(false); // numéro accepté mais non rapproché au registre
-  // Deux voies pour les produits réservés praticiens : numéro RPPS, OU attestation "pro" (moins de friction).
-  const [rppsMode, setRppsMode] = useState<'number' | 'pro'>('number');
-  const [attestation, setAttestation] = useState(false);
-  const [proDoc, setProDoc] = useState<{ name: string; data: string } | null>(null);
+  // Dernier numéro ACCEPTÉ par le pont (null = aucun) : l'exigence n'est remplie que pour ce numéro-là.
+  const [rppsAccepted, setRppsAccepted] = useState<string | null>(null);
+  const rppsLastChecked = useRef(''); // dernier numéro envoyé à la vérification (évite les doublons)
   const [rppsValidated, setRppsValidated] = useState(false); // déjà validé pour ce compte / cet email
   const [editPro, setEditPro] = useState(false); // rouvrir le formulaire malgré une validation existante
   const rppsNeeded = cart.rpps_required;
-  const rppsValid = RPPS_RE.test(rpps.trim()); // RPPS 11 chiffres ou ADELI 9 chiffres
-  // Exigence satisfaite : déjà validé (compte/email) OU numéro RPPS valide OU attestation cochée.
-  const rppsSatisfied = rppsValidated || (rppsMode === 'pro' ? attestation : rppsValid);
-  const PRO_CONTACT_EMAIL = 'sales@hyaluronicfillermarket.com';
+  const rppsValid = RPPS_RE.test(rpps.trim()); // 11 chiffres
+  // Exigence satisfaite : numéro déjà validé (compte/email), ou numéro du champ accepté par le pont.
+  // Formulaire rouvert (« Modifier ») : c'est le numéro du champ qui doit être accepté.
+  const rppsFieldOk = rppsAccepted !== null && rppsAccepted === rpps.trim();
+  const rppsSatisfied = editPro ? rppsFieldOk : rppsValidated || rppsFieldOk;
 
   // Règle « produits réservés aux pros » du pays de livraison (bridge lib/pro_rules.php) :
   // RPPS (France) / déclaration sur l'honneur + double validation (reste de l'Europe) / interdit.
@@ -300,39 +301,22 @@ export default function CheckoutClient() {
     }
   };
 
-  // Enregistre l'attestation pro (+ justificatif optionnel) sur le client, façon set-rpps.
-  const submitProAttestation = async () => {
-    try {
-      await fetch('/api/customer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'set-pro-attestation', attestation: 1, ...(proDoc ? { doc_name: proDoc.name, doc_data: proDoc.data } : {}) }),
-      });
-    } catch {
-      /* ignore — la commande reste possible, vérif back-office */
-    }
-  };
-
-  // Lit un fichier choisi en base64 (pour l'envoyer au bridge via JSON).
-  const onProDocChange = (file: File | null) => {
-    if (!file) { setProDoc(null); return; }
-    const reader = new FileReader();
-    reader.onload = () => setProDoc({ name: file.name, data: String(reader.result || '') });
-    reader.readAsDataURL(file);
-  };
-
-  // Rapprochement INFORMATIF au registre (n'empêche jamais la commande : la validité
-  // est confirmée en back-office). On affiche le praticien si trouvé.
+  // Vérification BLOQUANTE du numéro par le pont (Annuaire Santé), lancée dès que 11 chiffres sont
+  // saisis et à la sortie du champ. Un numéro refusé n'est pas enregistré ; un numéro accepté est
+  // enregistré sur le client (les retours de paiement le relisent côté serveur).
   const verifyRppsField = async () => {
     const v = rpps.trim();
-    setRppsInfo(null);
-    setRppsSoftNote(false);
-    if (!v) return;
+    if (!v) { setRppsInfo(null); return; }
     // Format invalide (ex. « 123 ») : message clair sous le champ, sans appel au bridge.
     if (!RPPS_RE.test(v)) {
+      setRppsInfo(null);
+      setRppsAccepted(null);
       setRppsErr(t('rppsInvalid'));
       return;
     }
+    if (rppsLastChecked.current === v) return; // déjà vérifié : le résultat est affiché
+    rppsLastChecked.current = v;
+    setRppsInfo(null);
     setRppsChecking(true);
     try {
       const r = await fetch('/api/customer', {
@@ -341,15 +325,22 @@ export default function CheckoutClient() {
         body: JSON.stringify({ action: 'set-rpps', rpps: v }),
       });
       const d = await r.json();
-      if (d.ok) {
+      if (d?.ok) {
         setRppsErr(null);
-        if (d.practitioner) setRppsInfo(d.practitioner);
-        else setRppsSoftNote(true); // non trouvé au registre -> vérifié ensuite par l'équipe
-      } else if (d.error === 'invalid_rpps' || d.detail?.error === 'invalid_rpps') {
-        setRppsErr(t('rppsInvalid')); // refusé par le bridge (format RPPS/ADELI invalide)
+        setRppsAccepted(v);
+        setRppsInfo(d.practitioner || null);
+      } else {
+        const code = String(d?.detail?.error || d?.error || '');
+        setRppsAccepted(null);
+        if (code === 'rpps_not_found') setRppsErr(t('rppsNotFound'));
+        else if (code === 'rpps_profession') setRppsErr(t('rppsProfession'));
+        else if (code === 'invalid_rpps') setRppsErr(t('rppsInvalid'));
+        else { rppsLastChecked.current = ''; setRppsErr(tc('networkError')); } // panne : nouvel essai possible
       }
     } catch {
-      /* silencieux */
+      rppsLastChecked.current = '';
+      setRppsAccepted(null);
+      setRppsErr(tc('networkError'));
     } finally {
       setRppsChecking(false);
     }
@@ -485,9 +476,11 @@ export default function CheckoutClient() {
         if (!c) return;
         // Réinitialise selon le statut RÉEL du client courant (email actuel) — sinon le "déjà validé"
         // resterait collé après un changement d'email vers une adresse jamais validée.
+        // « Validé » = numéro RPPS vérifié dans l'annuaire (plus d'attestation). Un numéro enregistré
+        // mais refusé est pré-rempli : la vérification automatique affiche alors le motif du refus.
         setRpps(c.rpps ? String(c.rpps) : '');
-        setAttestation(!!c.pro_attestation);
-        setRppsMode(c.rpps ? 'number' : c.pro_attestation ? 'pro' : 'number');
+        setRppsAccepted(null);
+        rppsLastChecked.current = '';
         setRppsValidated(!!c.rpps_validated);
         setEditPro(false);
       })
@@ -555,15 +548,14 @@ export default function CheckoutClient() {
     };
   }, []);
 
-  // Amazon Pay : le bouton SDK redirige directement (sans passer par placeOrder). La commande
-  // est créée au RETOUR serveur, qui lit le RPPS / l'attestation STOCKÉS → on les persiste ici.
-  // (Le numéro RPPS est déjà enregistré au blur du champ ; ici on couvre l'attestation pro.)
+  // Vérification automatique dès que le champ contient 11 chiffres (sans attendre la sortie du champ),
+  // pour que le bouton de commande se débloque sans manipulation supplémentaire.
   useEffect(() => {
-    if (payment === AMAZON_PAYMENT && rppsNeeded && rppsMode === 'pro' && attestation) {
-      submitProAttestation();
-    }
+    if (!rppsNeeded || !customer) return;
+    if (rppsValidated && !editPro) return;
+    if (RPPS_RE.test(rpps.trim()) && rppsLastChecked.current !== rpps.trim()) verifyRppsField();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [payment, attestation, rppsMode, rppsNeeded]);
+  }, [rpps, rppsNeeded, rppsValidated, editPro, customer]);
 
   // Amazon Pay : le bouton SDK redirige SANS passer par placeOrder -> le snapshot des lignes n'y
   // serait jamais écrit, et le purchase du retour lirait un stash périmé laissé par un paiement
@@ -840,12 +832,10 @@ export default function CheckoutClient() {
   // Finalise la commande côté serveur (POST order) — partagé offline + Stripe.
   const finalizeOrder = async (paymentMethod: string) => {
     const trimmedRpps = rpps.trim();
-    const pro = rppsNeeded && rppsMode === 'pro';
-    if (pro) await submitProAttestation();
     const r = await fetch('/api/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'order', id_cart: idCart, locale, payment_method: paymentMethod, ...(pro ? { pro_attestation: 1 } : trimmedRpps ? { rpps: trimmedRpps } : {}) }),
+      body: JSON.stringify({ action: 'order', id_cart: idCart, locale, payment_method: paymentMethod, ...(trimmedRpps ? { rpps: trimmedRpps } : {}) }),
     });
     const d = await r.json();
     if (!r.ok || !d.ok) {
@@ -856,6 +846,11 @@ export default function CheckoutClient() {
       }
       if (err === 'invalid_rpps') {
         setRppsErr(t('rppsInvalid'));
+        return false;
+      }
+      if (err === 'rpps_not_found' || err === 'rpps_profession') {
+        setRppsAccepted(null);
+        setRppsErr(t(err === 'rpps_not_found' ? 'rppsNotFound' : 'rppsProfession'));
         return false;
       }
       setOrderErr(err);
@@ -885,13 +880,9 @@ export default function CheckoutClient() {
   const placeOrder = async () => {
     if (!idCart || !selAddress || !selCarrier) return;
     if (rppsNeeded && !rppsSatisfied) {
-      setRppsErr(t(rppsMode === 'pro' ? 'attestationRequired' : 'rppsInvalid'));
-      if (rppsMode === 'number') document.getElementById('rpps')?.focus();
-      return;
-    }
-    // Numéro saisi mais mal formé (même facultatif) : on le signale au lieu de l'envoyer.
-    if ((!rppsNeeded || rppsMode === 'number') && rpps.trim() && !rppsValid) {
-      setRppsErr(t('rppsInvalid'));
+      // Numéro absent, mal formé, ou refusé par l'annuaire (le motif du refus reste affiché).
+      if (!rpps.trim()) setRppsErr(t('rppsRequiredError'));
+      else if (!rppsValid) setRppsErr(t('rppsInvalid'));
       document.getElementById('rpps')?.focus();
       return;
     }
@@ -904,24 +895,9 @@ export default function CheckoutClient() {
       stashPendingItems();
       // Chemin carte bancaire (Viva Wallet) : on crée l'order puis on REDIRIGE vers Smart Checkout.
       if (cardConfigured && payment === VIVA_PAYMENT) {
-        // La commande Viva est créée plus tard côté serveur (/api/payment/return), qui lit
-        // le RPPS / l'attestation STOCKÉS : on les enregistre donc AVANT de rediriger.
-        if (rppsNeeded && rppsMode === 'pro') {
-          await submitProAttestation();
-        } else {
-          const trimmedRpps = rpps.trim();
-          if (trimmedRpps) {
-            try {
-              await fetch('/api/customer', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'set-rpps', rpps: trimmedRpps }),
-              });
-            } catch {
-              /* ignore — la validation finale a lieu côté serveur au retour */
-            }
-          }
-        }
+        // La commande Viva est créée plus tard côté serveur (/api/payment/return), qui lit le RPPS
+        // ENREGISTRÉ : il l'a été au moment où le pont l'a accepté (verifyRppsField). La route de
+        // paiement refuse d'ouvrir le paiement sans RPPS vérifié (rpps_required).
         const pr = await fetch('/api/payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -936,6 +912,13 @@ export default function CheckoutClient() {
           setOrderErr('pro_medical_required');
           return;
         }
+        if (pay.error === 'rpps_required') {
+          // Le serveur ne voit pas de RPPS vérifié pour ce client : on redemande le numéro.
+          setRppsAccepted(null);
+          rppsLastChecked.current = '';
+          setRppsErr(t('rppsRequiredError'));
+          return;
+        }
         if (!pr.ok || !pay.checkout_url) {
           setCardError(t('cardUnavailable'));
           return;
@@ -944,24 +927,9 @@ export default function CheckoutClient() {
         return;
       }
 
-      // Chemin PayPal : on stocke le RPPS / l'attestation (relus côté serveur au retour) puis on redirige.
+      // Chemin PayPal : le RPPS accepté est déjà enregistré (relu côté serveur au retour) ; la route
+      // refuse d'ouvrir le paiement sans RPPS vérifié.
       if (paypalConfigured && payment === PAYPAL_PAYMENT) {
-        if (rppsNeeded && rppsMode === 'pro') {
-          await submitProAttestation();
-        } else {
-          const trimmedRpps = rpps.trim();
-          if (trimmedRpps) {
-            try {
-              await fetch('/api/customer', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'set-rpps', rpps: trimmedRpps }),
-              });
-            } catch {
-              /* ignore — validation finale côté serveur au retour */
-            }
-          }
-        }
         const pr = await fetch('/api/payment/paypal', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -974,6 +942,13 @@ export default function CheckoutClient() {
         }
         if (pay.error === 'pro_medical_required') {
           setOrderErr('pro_medical_required');
+          return;
+        }
+        if (pay.error === 'rpps_required') {
+          // Le serveur ne voit pas de RPPS vérifié pour ce client : on redemande le numéro.
+          setRppsAccepted(null);
+          rppsLastChecked.current = '';
+          setRppsErr(t('rppsRequiredError'));
           return;
         }
         if (!pr.ok || !pay.checkout_url) {
@@ -1529,99 +1504,28 @@ export default function CheckoutClient() {
                   </div>
                 ) : null}
   
-                {/* Choix de la voie (seulement si un produit l'exige) */}
-                {rppsNeeded ? (
-                  <div style={{ display: 'flex', gap: '8px', marginBottom: '14px', flexWrap: 'wrap' }}>
-                    {(['number', 'pro'] as const).map((m) => {
-                      const on = rppsMode === m;
-                      return (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => { setRppsMode(m); setRppsErr(null); }}
-                          style={{ cursor: 'pointer', flex: '1 1 0', minWidth: '170px', textAlign: 'left', background: on ? 'rgba(140,198,63,0.08)' : '#fff', border: on ? '1.5px solid #434343' : '1px solid #E2DECF', borderRadius: '7px', padding: '11px 13px', display: 'flex', gap: '10px', alignItems: 'center' }}
-                        >
-                          <span style={{ width: '14px', height: '14px', borderRadius: '50%', border: on ? '4.5px solid #434343' : '1.5px solid #C9C2AF', flex: 'none' }} />
-                          <span style={{ fontSize: '12.5px', fontWeight: 600, color: '#34352F' }}>{m === 'number' ? t('rppsModeNumber') : t('rppsModePro')}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-  
-                {/* Voie 1 — numéro RPPS / ADELI (toujours proposé hors-exigence, en optionnel) */}
-                {!rppsNeeded || rppsMode === 'number' ? (
-                  <>
-                    <label htmlFor="rpps" style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#34352F', marginBottom: '8px' }}>
-                      {t('rppsLabel')}{rppsNeeded ? <span style={{ color: '#A8503A' }}> *</span> : null}
-                    </label>
-                    <input
-                      id="rpps"
-                      type="text"
-                      inputMode="numeric"
-                      value={rpps}
-                      onChange={(e) => { setRpps(e.target.value.replace(/\D/g, '').slice(0, 11)); if (rppsErr) setRppsErr(null); if (rppsInfo) setRppsInfo(null); if (rppsSoftNote) setRppsSoftNote(false); }}
-                      onBlur={verifyRppsField}
-                      placeholder={t('rppsPlaceholder')}
-                      aria-invalid={rppsErr && rppsMode === 'number' ? true : undefined}
-                      aria-describedby={rppsErr && rppsMode === 'number' ? 'rpps-err' : undefined}
-                      style={{ width: '100%', boxSizing: 'border-box', height: '46px', padding: '0 14px', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '14px', color: '#34352F', background: '#fff', border: `1px solid ${rppsErr && rppsMode === 'number' ? MISSING_RED : rppsInfo ? '#3F7256' : '#E2DECF'}`, borderRadius: '6px', outline: 'none' }}
-                    />
-                    {rppsChecking ? (
-                      <div style={{ fontSize: '12px', color: '#9A9A9A', marginTop: '8px' }}>{t('rppsChecking')}</div>
-                    ) : rppsInfo ? (
-                      <div style={{ fontSize: '12.5px', color: '#3F7256', marginTop: '8px', fontWeight: 600 }}>✓ {[rppsInfo.prenom, rppsInfo.nom].filter(Boolean).join(' ')}{rppsInfo.profession ? ` — ${rppsInfo.profession}` : ''}</div>
-                    ) : rppsErr && rppsMode === 'number' ? (
-                      <div id="rpps-err" role="alert" style={{ fontSize: '12px', color: MISSING_RED, marginTop: '8px' }}>{rppsErr}</div>
-                    ) : rppsSoftNote ? (
-                      <div style={{ fontSize: '11.5px', color: '#9A9A9A', marginTop: '8px' }}>{t('rppsWillBeVerified')}</div>
-                    ) : null}
-                  </>
-                ) : null}
-  
-                {/* Voie 2 — attestation professionnelle */}
-                {rppsNeeded && rppsMode === 'pro' ? (
-                  <div style={{ background: '#FAFAF7', border: '1px solid #E2DECF', borderRadius: '7px', padding: '14px 16px' }}>
-                    <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
-                      <input type="checkbox" checked={attestation} onChange={(e) => { setAttestation(e.target.checked); if (rppsErr) setRppsErr(null); }} style={{ marginTop: '2px', width: '16px', height: '16px', flex: 'none', accentColor: '#5E8E1F' }} />
-                      <span style={{ fontSize: '12.5px', lineHeight: 1.5, color: '#34352F' }}>{t('attestationText')}</span>
-                    </label>
-                    <div style={{ marginTop: '14px' }}>
-                      <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#34352F', marginBottom: '10px' }}>{t('attestationDoc')}</div>
-  
-                      {/* Option A — téléverser un fichier (bouton stylé, input natif masqué) */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', background: 'rgba(140,198,63,0.08)', border: '1px solid rgba(155,209,89,.8)', color: '#5E8E1F', borderRadius: '8px', padding: '10px 16px', fontSize: '13px', fontWeight: 600 }}>
-                          <span aria-hidden="true" style={{ display: 'inline-flex' }}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M12 15V4M8 8l4-4 4 4" /><path d="M5 16v2a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-2" /></svg></span>{t('attestationDocChoose')}
-                          <input type="file" accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,image/*,application/pdf" onChange={(e) => onProDocChange(e.target.files?.[0] || null)} style={{ display: 'none' }} />
-                        </label>
-                        {proDoc ? (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: '#3F7256', fontWeight: 600, background: 'rgba(63,114,86,.08)', border: '1px solid rgba(63,114,86,.25)', borderRadius: '999px', padding: '6px 8px 6px 12px' }}>
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '170px' }}>✓ {proDoc.name}</span>
-                            <button type="button" onClick={() => setProDoc(null)} aria-label="Retirer" style={{ background: 'none', border: 'none', padding: 0, color: '#3F7256', cursor: 'pointer', fontSize: '13px', lineHeight: 1, flex: 'none' }}>✕</button>
-                          </span>
-                        ) : null}
-                      </div>
-  
-                      {/* séparateur OU */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', margin: '14px 0' }}>
-                        <span style={{ flex: 1, height: '1px', background: '#E7E3DA' }} />
-                        <span style={{ fontSize: '11px', color: '#9A9A9A', textTransform: 'uppercase', letterSpacing: '.1em' }}>{t('orSeparator')}</span>
-                        <span style={{ flex: 1, height: '1px', background: '#E7E3DA' }} />
-                      </div>
-  
-                      {/* Option B — par email (encart distinct, mis en évidence) */}
-                      <a href={`mailto:${PRO_CONTACT_EMAIL}`} style={{ display: 'flex', alignItems: 'center', gap: '11px', textDecoration: 'none', background: '#fff', border: '1px solid #E2DECF', borderRadius: '8px', padding: '11px 14px' }}>
-                        <span aria-hidden="true" style={{ flex: 'none', color: '#5E8E1F', display: 'inline-flex' }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></svg></span>
-                        <span style={{ lineHeight: 1.35 }}>
-                          <span style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#34352F' }}>{t('attestationEmailTitle')}</span>
-                          <span style={{ fontSize: '13px', color: '#5E8E1F', fontWeight: 700 }}>{PRO_CONTACT_EMAIL}</span>
-                        </span>
-                      </a>
-                      <div style={{ fontSize: '12px', color: '#6E7585', marginTop: '10px', lineHeight: 1.5 }}>{t('attestationAfterOrder')}</div>
-                    </div>
-                    {rppsErr && rppsMode === 'pro' ? <div style={{ fontSize: '12px', color: '#A8503A', marginTop: '8px' }}>{rppsErr}</div> : null}
-                  </div>
+                <label htmlFor="rpps" style={{ display: 'block', fontSize: '12.5px', fontWeight: 600, color: '#34352F', marginBottom: '8px' }}>
+                  {t('rppsLabel')}<span style={{ color: '#A8503A' }}> *</span>
+                </label>
+                <input
+                  id="rpps"
+                  type="text"
+                  inputMode="numeric"
+                  value={rpps}
+                  onChange={(e) => { rppsLastChecked.current = ''; setRpps(e.target.value.replace(/\D/g, '').slice(0, 11)); if (rppsErr) setRppsErr(null); if (rppsInfo) setRppsInfo(null); }}
+                  onBlur={verifyRppsField}
+                  placeholder={t('rppsPlaceholder')}
+                  aria-required="true"
+                  aria-invalid={rppsErr ? true : undefined}
+                  aria-describedby={rppsErr ? 'rpps-err' : undefined}
+                  style={{ width: '100%', boxSizing: 'border-box', height: '46px', padding: '0 14px', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '14px', color: '#34352F', background: '#fff', border: `1px solid ${rppsErr ? MISSING_RED : rppsFieldOk ? '#3F7256' : '#E2DECF'}`, borderRadius: '6px', outline: 'none' }}
+                />
+                {rppsChecking ? (
+                  <div style={{ fontSize: '12px', color: '#9A9A9A', marginTop: '8px' }}>{t('rppsChecking')}</div>
+                ) : rppsErr ? (
+                  <div id="rpps-err" role="alert" style={{ fontSize: '12px', color: MISSING_RED, marginTop: '8px' }}>{rppsErr}</div>
+                ) : rppsFieldOk && rppsInfo ? (
+                  <div style={{ fontSize: '12.5px', color: '#3F7256', marginTop: '8px', fontWeight: 600 }}>✓ {[rppsInfo.prenom, rppsInfo.nom].filter(Boolean).join(' ')}{rppsInfo.profession ? ` — ${rppsInfo.profession}` : ''}</div>
                 ) : null}
                 </>
                 )}

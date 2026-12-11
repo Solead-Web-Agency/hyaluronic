@@ -753,13 +753,17 @@ class HfmstorefrontCustomerModuleFrontController extends HfmStorefrontApiControl
         if (!$idCustomer) {
             return ['error' => 'unauthenticated'];
         }
-        $rpps = trim((string) $this->in('rpps'));
-        // Format permissif uniquement (pas de blocage registre : confirmation en back-office).
-        if ($rpps !== '' && !$this->isValidRpps($rpps)) {
-            return ['error' => 'invalid_rpps'];
+        $rpps = preg_replace('/\s+/', '', (string) $this->in('rpps'));
+        // [10/12/2026] Contrôle BLOQUANT : le numéro doit exister dans l'Annuaire Santé avec une
+        // profession admise. Un numéro refusé n'est pas enregistré (erreur invalid_rpps, rpps_not_found
+        // ou rpps_profession). Avant : seul le format bloquait, le rapprochement était indicatif.
+        if ($rpps !== '') {
+            $status = $this->rppsStatus($rpps);
+            if ($status !== 'ok') {
+                return ['error' => $status];
+            }
         }
         $this->setCustomerRpps($idCustomer, $rpps);
-        // Indice (non bloquant) : rapprochement au registre pour info.
         $info = $rpps !== '' ? $this->rppsRegistryInfo($rpps) : null;
         return ['ok' => true, 'rpps' => $rpps, 'practitioner' => $info, 'registry_match' => (bool) $info];
     }
@@ -822,9 +826,11 @@ class HfmstorefrontCustomerModuleFrontController extends HfmStorefrontApiControl
 
     protected function customerPayload(Customer $c)
     {
-        // RPPS/attestation effectifs : compte d'abord, sinon mémorisation par email.
+        // RPPS effectif : compte d'abord, sinon mémorisation par email.
+        // [10/12/2026] « Validé » = numéro RPPS présent dans l'annuaire avec une profession admise.
+        // Une attestation sans numéro, un ADELI ou un numéro absent de l'annuaire ne valident plus rien.
         $pro = $this->resolveProData((int) $c->id, $c->email);
-        $validated = $this->isValidRpps($pro['rpps']) || (int) $pro['attestation'] === 1;
+        $validated = $pro['rpps'] !== '' && $this->rppsStatus($pro['rpps']) === 'ok';
         return [
             'id_customer' => (int) $c->id,
             'email' => $c->email,
