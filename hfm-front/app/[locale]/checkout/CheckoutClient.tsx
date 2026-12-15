@@ -130,7 +130,7 @@ const ParcelIcon: React.ReactElement = (
 );
 
 export default function CheckoutClient() {
-  const { cart, customer, authReady, refreshCart, guestCheckout, updateLine, removeLine } = useStore();
+  const { cart, customer, authReady, refreshCart, resetCart, guestCheckout, updateLine, removeLine } = useStore();
   const router = useRouter();
   const t = useTranslations('checkout');
   const tCart = useTranslations('cart');
@@ -501,6 +501,13 @@ export default function CheckoutClient() {
         `/api/cart?id_cart=${idCart}${token ? `&cart_token=${encodeURIComponent(token)}` : ''}`
       );
       const d = await r.json();
+      // [15/12/2026] Panier refusé par le pont — déjà commandé, ou plus accessible : on le vide du
+      // navigateur. Avant, cette réponse était ignorée ici : après une commande par virement, le tunnel
+      // continuait d'afficher l'ancien panier et laissait le payer par carte (GUOVSKESJ, 09/12).
+      if (d?.error === 'cart_not_found' || d?.error === 'forbidden') {
+        resetCart();
+        return;
+      }
       if (d.totals) setTotals(d.totals as Totals);
     } catch {
       /* ignore */
@@ -608,8 +615,7 @@ export default function CheckoutClient() {
       // écran « paiement bien reçu », sans bouton de paiement, pour que le client ne paie pas deux fois.
       clearPendingItems();
       setPaidPending(true);
-      localStorage.removeItem('id_cart');
-      refreshCart();
+      resetCart();
       window.scrollTo({ top: 0 });
       clean();
       return;
@@ -632,8 +638,7 @@ export default function CheckoutClient() {
         paid: true,
         items,
       });
-      localStorage.removeItem('id_cart');
-      refreshCart();
+      resetCart();
       window.scrollTo({ top: 0 });
       clean();
     }
@@ -777,6 +782,32 @@ export default function CheckoutClient() {
     }
   };
 
+  // [15/12/2026] Pack de glace : option payante de l'étape « transporteur » (demande du client du
+  // 25/06, rappelée le 14/12). C'est un produit du catalogue : cocher la case l'ajoute au panier, la
+  // décocher le retire. L'option n'apparaît que si le pont la propose (produit activé, prix fixé).
+  const icePack = cart.ice_pack;
+  const [iceBusy, setIceBusy] = useState(false);
+  const toggleIcePack = async () => {
+    if (!idCart || !icePack || iceBusy) return;
+    setIceBusy(true);
+    try {
+      const cart_token = localStorage.getItem('cart_token');
+      await fetch('/api/cart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: icePack.selected ? 'remove' : 'add', id_cart: idCart, id_product: icePack.id_product, qty: 1, ...(cart_token ? { cart_token } : {}) }),
+      });
+      await refreshCart();
+      // Le prix du transport peut dépendre du contenu du panier.
+      await loadCarriers();
+      await reloadTotals();
+    } catch {
+      /* la case reflète l'état réel du panier au prochain rechargement */
+    } finally {
+      setIceBusy(false);
+    }
+  };
+
   // Sélection d'un transporteur -> set-carrier puis maj des totaux.
   const chooseCarrier = async (id_carrier: number) => {
     if (!idCart) return;
@@ -871,8 +902,10 @@ export default function CheckoutClient() {
     // Chemin offline : pas de redirection, les items viennent directement d'ici. On purge quand
     // même le stash (posé au début de placeOrder) pour ne rien laisser traîner.
     clearPendingItems();
-    localStorage.removeItem('id_cart');
-    await refreshCart();
+    // [15/12/2026] Le panier commandé est vidé du navigateur, mémoire comprise. Avant, seul son
+    // identifiant était retiré du stockage : le panier restait affiché, et en revenant au tunnel le
+    // client pouvait le payer une seconde fois par carte (commande GUOVSKESJ du 09/12).
+    resetCart();
     window.scrollTo({ top: 0 });
     return true;
   };
@@ -904,7 +937,8 @@ export default function CheckoutClient() {
           body: JSON.stringify({ id_cart: idCart, locale }),
         });
         const pay = await pr.json();
-        if (pay.error === 'cart_blocked') {
+        if (pay.error === 'cart_blocked' || pay.error === 'cart_ordered') {
+          // « cart_ordered » : ce panier a déjà une commande ; le rechargement le vide du navigateur.
           await refreshCart();
           return;
         }
@@ -936,7 +970,8 @@ export default function CheckoutClient() {
           body: JSON.stringify({ id_cart: idCart, locale }),
         });
         const pay = await pr.json();
-        if (pay.error === 'cart_blocked') {
+        if (pay.error === 'cart_blocked' || pay.error === 'cart_ordered') {
+          // « cart_ordered » : ce panier a déjà une commande ; le rechargement le vide du navigateur.
           await refreshCart();
           return;
         }
@@ -1236,6 +1271,8 @@ export default function CheckoutClient() {
         />
       </label>
       <div style={{ fontSize: '12px', color: '#6E7585', marginTop: '6px', lineHeight: 1.5 }}>{t('medNumberHelp')}</div>
+      {/* [15/12/2026] Mention demandée par le client le 14/12. */}
+      <div style={{ fontSize: '12px', color: '#6E7585', marginTop: '6px', lineHeight: 1.5 }}>{t('falseNumberNotice')}</div>
       <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', marginTop: '14px', cursor: 'pointer' }}>
         <input type="checkbox" checked={medChecked} onChange={(e) => { setMedChecked(e.target.checked); if (medErr) setMedErr(null); }} style={{ marginTop: '2px', width: '16px', height: '16px', flex: 'none', accentColor: '#5E8E1F' }} />
         <span style={{ fontSize: '12.5px', lineHeight: 1.55, color: '#34352F' }}>{medAttestText}<span style={{ color: '#A8503A' }}> *</span></span>
@@ -1527,6 +1564,8 @@ export default function CheckoutClient() {
                 ) : rppsFieldOk && rppsInfo ? (
                   <div style={{ fontSize: '12.5px', color: '#3F7256', marginTop: '8px', fontWeight: 600 }}>✓ {[rppsInfo.prenom, rppsInfo.nom].filter(Boolean).join(' ')}{rppsInfo.profession ? ` — ${rppsInfo.profession}` : ''}</div>
                 ) : null}
+                {/* [15/12/2026] Mention demandée par le client le 14/12. */}
+                <div style={{ fontSize: '12px', color: '#6E7585', marginTop: '10px', lineHeight: 1.5 }}>{t('falseNumberNotice')}</div>
                 </>
                 )}
               </>
@@ -1575,6 +1614,19 @@ export default function CheckoutClient() {
                     </div>
                   );
                 })}
+                {icePack ? (
+                  <label style={{ display: 'flex', gap: '12px', alignItems: 'flex-start', cursor: iceBusy ? 'wait' : 'pointer', background: icePack.selected ? 'rgba(140,198,63,0.06)' : '#FAFAF7', border: icePack.selected ? '1.5px solid #434343' : '1px dashed #C9C2AF', borderRadius: '7px', padding: '14px 16px', marginTop: '4px', opacity: iceBusy ? 0.7 : 1 }}>
+                    <input type="checkbox" checked={icePack.selected} disabled={iceBusy} onChange={toggleIcePack} style={{ marginTop: '2px', width: '16px', height: '16px', flex: 'none', accentColor: '#5E8E1F' }} />
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: 'block', fontSize: '13.5px', fontWeight: 600, color: '#1B2433' }}>{t('icePackLabel')}</span>
+                      <span style={{ display: 'block', fontSize: '12px', color: '#8A8170', marginTop: '2px', lineHeight: 1.4 }}>{t('icePackHelp')}</span>
+                    </span>
+                    <span style={{ flex: 'none', textAlign: 'right' }}>
+                      <span style={{ display: 'block', fontSize: '13.5px', fontWeight: 700, color: '#434343', whiteSpace: 'nowrap' }}>+ {fmt(icePack.price_excl_tax)} € {t('excl')}</span>
+                      <span style={ttcLine}>{tc('inclTaxShort', { amount: fmt(icePack.price_incl_tax) })}</span>
+                    </span>
+                  </label>
+                ) : null}
               </div>
             ) : (
               <div style={{ fontSize: '13.5px', color: '#8A8170' }}>{t('noCarriers')}</div>

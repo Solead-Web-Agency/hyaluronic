@@ -12,6 +12,7 @@ if (!defined('_PS_VERSION_')) {
 require_once _PS_MODULE_DIR_ . 'hfmstorefront/lib/country_rules.php';
 require_once _PS_MODULE_DIR_ . 'hfmstorefront/lib/pro_rules.php';
 require_once _PS_MODULE_DIR_ . 'hfmstorefront/lib/compliance.php';
+require_once _PS_MODULE_DIR_ . 'hfmstorefront/lib/ice_pack.php';
 
 abstract class HfmStorefrontApiController extends ModuleFrontController
 {

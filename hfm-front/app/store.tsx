@@ -21,7 +21,12 @@ type CartLine = {
   unit_price_incl_tax: number;
   total_excl_tax: number;
   total_incl_tax: number;
+  /** Ligne « pack de glace », ajoutée par la case à cocher du tunnel. */
+  is_ice_pack?: boolean;
 };
+
+// Pack de glace : option payante du tunnel (un produit du catalogue, prix réglé sur sa fiche).
+export type IcePack = { id_product: number; name: string; price_incl_tax: number; price_excl_tax: number; selected: boolean };
 
 type CartData = {
   id_cart: number | null;
@@ -39,6 +44,8 @@ type CartData = {
   pro_declared: boolean;
   // Numéro de médecin (règle medical_id) enregistré sur ce panier, sinon le dernier saisi par le client.
   pro_medical_number: string;
+  // Pack de glace proposé pour ce panier (null = option non proposée).
+  ice_pack: IcePack | null;
 };
 
 export type ProRule = 'none' | 'rpps' | 'declaration' | 'forbidden' | 'pending' | 'medical_id';
@@ -63,6 +70,7 @@ function normalize(d: {
   pro_products?: { id_product: number; name: string; quantity: number }[];
   pro_declared?: boolean;
   pro_medical_number?: string;
+  ice_pack?: IcePack | null;
   cart_token?: string;
   error?: string;
   totals?: {
@@ -86,6 +94,7 @@ function normalize(d: {
     pro_products: d.pro_products ?? [],
     pro_declared: d.pro_declared ?? false,
     pro_medical_number: d.pro_medical_number ?? '',
+    ice_pack: d.ice_pack ?? null,
   };
 }
 
@@ -111,6 +120,8 @@ type StoreCtx = {
   updateLine: (id_product: number, quantity: number) => Promise<void>;
   removeLine: (id_product: number) => Promise<void>;
   refreshCart: () => Promise<void>;
+  /** Vide le panier du navigateur (mémoire + stockage) : après une commande, on repart d'un panier neuf. */
+  resetCart: () => void;
   // Auth client
   customer: Customer | null;
   authReady: boolean;
@@ -133,6 +144,7 @@ const EMPTY_CART: CartData = {
   pro_products: [],
   pro_declared: false,
   pro_medical_number: '',
+  ice_pack: null,
 };
 
 const Ctx = createContext<StoreCtx | null>(null);
@@ -412,6 +424,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     updateLine,
     removeLine,
     refreshCart,
+    resetCart,
     customer,
     authReady,
     login,

@@ -6,7 +6,9 @@
  * client a été débité deux fois ; tout a été découvert à la main, jusqu'à 36 heures après. Ce contrôle
  * relit chaque jour les encaissements Viva des derniers jours et les compare aux commandes :
  *   - « sans_commande » : paiement encaissé, non remboursé, et aucune commande pour son panier ;
- *   - « double_debit »   : plus de paiements encaissés que de commandes pour un même panier.
+ *   - « double_debit »   : plus de paiements encaissés que de commandes pour un même panier ;
+ *   - « non_enregistre » : (15/12/2026) la commande existe mais ce paiement n'y est pas enregistré et
+ *                          elle n'a aucun paiement (commande par virement payée ensuite par carte).
  * Chaque anomalie est signalée UNE fois par e-mail à la boutique, puis rappelée tant qu'elle reste
  * ouverte. Elle se referme seule dès que le paiement est remboursé ou que la commande existe.
  *
@@ -102,6 +104,21 @@ class HfmVivaReconcile
                 } elseif ($i >= $nbOrders) {
                     // Les premiers paiements couvrent les commandes existantes ; les suivants sont en trop.
                     $out[] = $c + ['anomalie' => 'double_debit', 'commande' => $label];
+                } else {
+                    // [15/12/2026] La commande existe, mais ce paiement y est-il enregistré ? Cas de la
+                    // GUOVSKESJ (09/12) : commande par virement, puis 95,12 € payés par carte sur le même
+                    // panier ; la commande est restée « en attente de virement » et ce contrôle ne disait
+                    // rien, puisqu'une commande existait. Signalé quand la transaction n'est portée par
+                    // aucun paiement de la commande ET que la commande n'a aucun paiement enregistré.
+                    $refs = implode(',', array_map(function ($o) { return "'" . pSQL((string) $o['reference']) . "'"; }, $orders));
+                    $known = (bool) $db->getValue(
+                        'SELECT 1 FROM `' . _DB_PREFIX_ . "order_payment` WHERE transaction_id = '" . pSQL($c['transaction_id']) . "' AND order_reference IN ($refs)",
+                        false
+                    );
+                    $recorded = (float) $db->getValue('SELECT COALESCE(SUM(amount), 0) FROM `' . _DB_PREFIX_ . "order_payment` WHERE order_reference IN ($refs)", false);
+                    if (!$known && $recorded < 0.01) {
+                        $out[] = $c + ['anomalie' => 'non_enregistre', 'commande' => $label];
+                    }
                 }
             }
         }
@@ -174,9 +191,14 @@ class HfmVivaReconcile
         );
         $who = $c && $c['email'] ? trim($c['firstname'] . ' ' . $c['lastname']) . ' — ' . $c['email'] . ' (client n° ' . (int) $c['id_customer'] . ')' : 'client inconnu';
         $when = $a['date_paiement'] !== '' ? date('d/m/Y à H:i', strtotime($a['date_paiement'])) : 'date inconnue';
-        $what = $a['anomalie'] === 'double_debit'
-            ? 'DOUBLE DÉBIT : paiement en trop pour le panier n° ' . (int) $a['id_cart'] . ', déjà couvert par la commande ' . $a['commande'] . '. À rembourser.'
-            : 'PAIEMENT SANS COMMANDE : aucune commande pour le panier n° ' . (int) $a['id_cart'] . '. Créer la commande ou rembourser.';
+        if ($a['anomalie'] === 'double_debit') {
+            $what = 'DOUBLE DÉBIT : paiement en trop pour le panier n° ' . (int) $a['id_cart'] . ', déjà couvert par la commande ' . $a['commande'] . '. À rembourser.';
+        } elseif ($a['anomalie'] === 'non_enregistre') {
+            $what = 'PAIEMENT NON ENREGISTRÉ : encaissé chez Viva pour le panier n° ' . (int) $a['id_cart'] . ', mais la commande ' . $a['commande']
+                . ' n\'a aucun paiement enregistré (elle n\'est pas passée en payée). Passer la commande en payée, ou rembourser.';
+        } else {
+            $what = 'PAIEMENT SANS COMMANDE : aucune commande pour le panier n° ' . (int) $a['id_cart'] . '. Créer la commande ou rembourser.';
+        }
         return '- ' . number_format((float) $a['montant'], 2, ',', ' ') . ' € encaissés le ' . $when . "\n  " . $what . "\n  Client : " . $who . "\n  Transaction Viva : " . $a['transaction_id'];
     }
 

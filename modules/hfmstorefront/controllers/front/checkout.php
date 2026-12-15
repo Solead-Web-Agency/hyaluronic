@@ -29,6 +29,14 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
 
     public function handlePost()
     {
+        // [15/12/2026] Panier déjà commandé : plus aucune modification par le tunnel (adresse, transporteur,
+        // code de réduction, déclarations). Seules passent « order » (qui renvoie la commande existante
+        // ou lui applique un paiement en ligne vérifié) et « refund-order ».
+        $action = (string) $this->in('action');
+        if (!in_array($action, ['order', 'refund-order'], true) && (int) $this->in('id_cart') > 0
+            && (int) Order::getIdByCartId((int) $this->in('id_cart')) > 0) {
+            return ['error' => 'cart_ordered'];
+        }
         switch ((string) $this->in('action')) {
             case 'set-address':
                 return $this->setAddress();
@@ -398,6 +406,186 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         }
     }
 
+    /**
+     * [15/12/2026] Un paiement en ligne VÉRIFIÉ (retour ou notification du prestataire) arrive pour un
+     * panier qui a DÉJÀ une commande. Trois cas :
+     *   - la transaction est déjà portée sur la commande (retour + notification du même paiement) : rien ;
+     *   - la commande attend un paiement hors ligne (virement, chèque, réapprovisionnement non payé), n'a
+     *     aucun paiement enregistré, et le montant encaissé la couvre : elle passe en « Paiement accepté »
+     *     avec ce paiement, et la boutique en est informée ;
+     *   - tout autre cas (commande déjà payée autrement, annulée, montant insuffisant…) : rien n'est
+     *     modifié, la boutique est ALERTÉE (paiement à rapprocher ou à rembourser).
+     * Appelé sous le verrou du panier (createOrder) : le retour et la notification ne se croisent pas.
+     *
+     * @return bool|null true = commande passée en payée ; false = alerte envoyée ; null = déjà traité
+     */
+    protected function applyPspPaymentToExistingOrder(Order $order, Cart $cart)
+    {
+        $db = Db::getInstance();
+        $idOrder = (int) $order->id;
+        $tx = trim((string) $this->in('transaction_id'));
+        $paymentName = (string) $this->in('payment_method', 'Paiement en ligne');
+        $amount = (float) $this->in('amount_paid');
+        $ref = pSQL((string) $order->reference);
+        try {
+            if ($tx !== '' && (bool) $db->getValue('SELECT 1 FROM `' . _DB_PREFIX_ . "order_payment` WHERE order_reference = '$ref' AND transaction_id = '" . pSQL($tx) . "'", false)) {
+                return null;
+            }
+            // Paiement déjà signalé comme « à rapprocher » pour cette commande : pas de seconde alerte.
+            if ((bool) $db->getValue('SELECT 1 FROM `' . _DB_PREFIX_ . "log` WHERE message LIKE '" . pSQL('HFM ALERTE paiement sur commande existante order=' . $idOrder . ' tx=' . $tx) . "%'", false)) {
+                return false;
+            }
+            $state = (int) $db->getValue('SELECT current_state FROM `' . _DB_PREFIX_ . 'orders` WHERE id_order = ' . $idOrder, false);
+            $alreadyPaid = (float) $db->getValue('SELECT COALESCE(SUM(amount), 0) FROM `' . _DB_PREFIX_ . "order_payment` WHERE order_reference = '$ref'", false);
+            $total = (float) $db->getValue('SELECT total_paid_tax_incl FROM `' . _DB_PREFIX_ . 'orders` WHERE id_order = ' . $idOrder, false);
+            $unpaidOutOfStock = (int) Configuration::get('PS_OS_OUTOFSTOCK_UNPAID');
+            $awaiting = array_filter([(int) Configuration::get('PS_OS_BANKWIRE'), (int) Configuration::get('PS_OS_CHEQUE'), $unpaidOutOfStock]);
+
+            if (!in_array($state, $awaiting, true) || $alreadyPaid > 0.009) {
+                $this->alertPaymentOnExistingOrder($order, $cart, 'la commande n\'attend pas de paiement (déjà payée, annulée ou en cours de traitement)');
+                return false;
+            }
+            if ($amount + 0.01 < $total) {
+                $this->alertPaymentOnExistingOrder($order, $cart, 'le montant encaissé ne couvre pas le total de la commande');
+                return false;
+            }
+
+            // La commande devient une commande payée en ligne.
+            $previousPayment = (string) $order->payment;
+            $db->update('orders', ['payment' => pSQL($paymentName)], 'id_order = ' . $idOrder);
+            $order->payment = $paymentName;
+            $newState = $state === $unpaidOutOfStock ? (int) Configuration::get('PS_OS_OUTOFSTOCK_PAID') : (int) Configuration::get('PS_OS_PAYMENT');
+            $history = new OrderHistory();
+            $history->id_order = $idOrder;
+            $history->changeIdOrderState($newState, $order);
+            $history->addWithemail(true);
+            // Le passage à un état payé enregistre lui-même le paiement de la facture : on y porte le moyen
+            // de paiement et la transaction. S'il n'en a créé aucun, on l'ajoute.
+            $nb = (int) $db->getValue('SELECT COUNT(*) FROM `' . _DB_PREFIX_ . "order_payment` WHERE order_reference = '$ref'", false);
+            if ($nb === 0) {
+                $order->addOrderPayment($amount > 0 ? $amount : $total, $paymentName, $tx);
+            } else {
+                $db->update('order_payment', ['payment_method' => pSQL($paymentName), 'transaction_id' => pSQL($tx)], "order_reference = '$ref' AND (transaction_id = '' OR transaction_id IS NULL)");
+            }
+            // Le paiement est enregistré : la suite (doublon de paiement, information de la boutique) ne
+            // doit plus pouvoir faire passer cette commande pour « non enregistrée ».
+            try {
+                $this->keepSinglePspPayment($order, $paymentName);
+            } catch (\Throwable $e) {
+                PrestaShopLogger::addLog('HFM checkout: contrôle du paiement en double impossible (commande ' . $idOrder . ') : ' . $e->getMessage(), 2, null, 'Order', $idOrder, true);
+            }
+            PrestaShopLogger::addLog('HFM checkout: commande ' . $idOrder . ' (' . $order->reference . ') en attente de « ' . $previousPayment . ' » payée en ligne (' . $paymentName . ', ' . $amount . ' EUR, tx=' . $tx . ') : passée en payée', 1, null, 'Order', $idOrder, true);
+            $this->notifyOrderPaidOnline($order, $cart, $previousPayment, $paymentName, $amount, $tx);
+            return true;
+        } catch (\Throwable $e) {
+            // Rien ne doit empêcher la réponse au client ; la boutique est alertée du paiement à rapprocher.
+            $this->alertPaymentOnExistingOrder($order, $cart, 'erreur pendant l\'enregistrement du paiement : ' . $e->getMessage());
+            return false;
+        }
+    }
+
+    /** E-mail d'information : une commande en attente de virement / chèque vient d'être payée en ligne. */
+    protected function notifyOrderPaidOnline(Order $order, Cart $cart, $previousPayment, $paymentName, $amount, $tx)
+    {
+        try {
+            $to = (string) Configuration::get('PS_SHOP_EMAIL');
+            if ($to === '') {
+                return;
+            }
+            $customer = new Customer((int) $cart->id_customer);
+            $who = Validate::isLoadedObject($customer)
+                ? trim($customer->firstname . ' ' . $customer->lastname) . ' — ' . $customer->email . ' (client n° ' . (int) $customer->id . ')'
+                : 'inconnu';
+            $message = 'La commande ' . $order->reference . ' (n° ' . (int) $order->id . ') attendait un paiement par « ' . $previousPayment . " ».\n"
+                . "Le client est revenu la payer en ligne : le paiement est enregistré sur la commande, qui est passée en payée.\n\n"
+                . 'Client : ' . $who . "\n"
+                . 'Moyen de paiement : ' . $paymentName . "\n"
+                . 'Transaction : ' . $tx . "\n"
+                . 'Montant encaissé : ' . number_format((float) $amount, 2, ',', ' ') . " €\n\n"
+                . "Rien à faire, sauf si un virement arrive aussi pour cette commande : il serait alors à rembourser.";
+            Mail::Send(
+                (int) Configuration::get('PS_LANG_DEFAULT'),
+                'contact',
+                'Commande ' . $order->reference . ' : payée en ligne au lieu du virement [no_sync]',
+                ['{email}' => $to, '{message}' => Tools::nl2br(htmlspecialchars($message, ENT_QUOTES, 'UTF-8')), '{order_name}' => (string) $order->reference, '{attached_file}' => ''],
+                $to,
+                null,
+                null,
+                null,
+                null,
+                null,
+                _PS_MAIL_DIR_,
+                false,
+                (int) $this->context->shop->id
+            );
+        } catch (\Throwable $e) {
+            // information seulement
+        }
+    }
+
+    /**
+     * Alerte : paiement en ligne encaissé pour un panier DÉJÀ commandé, qui n'a pas pu être porté sur la
+     * commande. Journal à chaque appel, e-mail à la boutique une fois par commande et par transaction.
+     */
+    protected function alertPaymentOnExistingOrder(Order $order, Cart $cart, $reason)
+    {
+        try {
+            $idOrder = (int) $order->id;
+            $tx = trim((string) $this->in('transaction_id'));
+            $marker = 'HFM ALERTE paiement sur commande existante order=' . $idOrder . ' tx=' . $tx;
+            $already = (bool) Db::getInstance()->getValue(
+                'SELECT 1 FROM `' . _DB_PREFIX_ . 'log` WHERE message LIKE \'' . pSQL($marker) . '%\'',
+                false
+            );
+            $paid = (string) $this->in('amount_paid');
+            $method = (string) $this->in('payment_method', 'paiement en ligne');
+            PrestaShopLogger::addLog($marker . ' montant=' . $paid . ' : ' . $reason, 3, null, 'Order', $idOrder, true);
+            $to = (string) Configuration::get('PS_SHOP_EMAIL');
+            if ($already || $to === '') {
+                return;
+            }
+            $row = Db::getInstance()->getRow(
+                'SELECT o.total_paid_tax_incl, o.payment, osl.name AS etat FROM `' . _DB_PREFIX_ . 'orders` o
+                 LEFT JOIN `' . _DB_PREFIX_ . 'order_state_lang` osl ON osl.id_order_state = o.current_state AND osl.id_lang = ' . (int) Configuration::get('PS_LANG_DEFAULT') . '
+                 WHERE o.id_order = ' . $idOrder,
+                false
+            ) ?: [];
+            $customer = new Customer((int) $cart->id_customer);
+            $who = Validate::isLoadedObject($customer)
+                ? trim($customer->firstname . ' ' . $customer->lastname) . ' — ' . $customer->email . ' (client n° ' . (int) $customer->id . ')'
+                : 'inconnu';
+            $message = "Un paiement en ligne a été ENCAISSÉ pour un panier qui a déjà une commande, et il n'a pas été porté sur cette commande.\n\n"
+                . 'Commande : ' . $order->reference . ' (n° ' . $idOrder . ')' . "\n"
+                . 'État de la commande : ' . (isset($row['etat']) ? $row['etat'] : 'inconnu') . ' — moyen de paiement : ' . (isset($row['payment']) ? $row['payment'] : 'inconnu') . "\n"
+                . 'Total de la commande : ' . (isset($row['total_paid_tax_incl']) ? number_format((float) $row['total_paid_tax_incl'], 2, ',', ' ') . ' €' : 'inconnu') . "\n"
+                . 'Client : ' . $who . "\n"
+                . 'Paiement reçu : ' . $method . ', ' . ($paid !== '' ? number_format((float) $paid, 2, ',', ' ') . ' €' : 'montant non communiqué') . ', transaction ' . $tx . "\n"
+                . 'Raison : ' . $reason . ".\n\n"
+                . "À faire : rapprocher ce paiement de la commande, ou le rembourser s'il fait double emploi.";
+            Mail::Send(
+                (int) Configuration::get('PS_LANG_DEFAULT'),
+                'contact',
+                'ALERTE : paiement en ligne reçu pour la commande ' . $order->reference . ', non enregistré [no_sync]',
+                ['{email}' => $to, '{message}' => Tools::nl2br(htmlspecialchars($message, ENT_QUOTES, 'UTF-8')), '{order_name}' => (string) $order->reference, '{attached_file}' => ''],
+                $to,
+                null,
+                null,
+                null,
+                null,
+                null,
+                _PS_MAIL_DIR_,
+                false,
+                (int) $this->context->shop->id
+            );
+        } catch (\Throwable $e) {
+            try {
+                PrestaShopLogger::addLog('HFM checkout: alerte « paiement sur commande existante » non envoyée (order=' . (int) $order->id . ') : ' . $e->getMessage(), 3);
+            } catch (\Throwable $e2) {
+                // rien de plus à faire
+            }
+        }
+    }
+
     protected function alertPaidWithoutOrder(Cart $cart, $error, $detail = '')
     {
         try {
@@ -651,14 +839,26 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
         $existingId = (int) Order::getIdByCartId((int) $cart->id);
         if ($existingId) {
             $existing = new Order($existingId);
+            // [15/12/2026] Paiement en ligne VÉRIFIÉ reçu pour un panier déjà commandé : on ne se contente
+            // plus de renvoyer la commande. Cas de la GUOVSKESJ (09/12) : commande passée par virement,
+            // puis le client est revenu payer le même panier par carte ; les 95,12 € encaissés chez Viva
+            // n'ont jamais été portés sur la commande, restée « en attente de virement », sans alerte.
+            $paidNow = null;
+            if ($isPaidPsp && Validate::isLoadedObject($existing)) {
+                $paidNow = $this->applyPspPaymentToExistingOrder($existing, $cart);
+            }
+            // État relu en base : l'objet peut venir du cache et ignorer le changement qui vient d'être fait.
+            $stateNow = (int) Db::getInstance()->getValue('SELECT current_state FROM `' . _DB_PREFIX_ . 'orders` WHERE id_order = ' . $existingId, false);
+            $isPaid = $paidNow === true
+                || in_array($stateNow, [(int) Configuration::get('PS_OS_PAYMENT'), (int) Configuration::get('PS_OS_OUTOFSTOCK_PAID')], true);
             return [
                 'ok' => true,
                 'id_order' => $existingId,
                 'reference' => $existing->reference,
                 'total_paid' => (float) $existing->total_paid,
-                'paid' => $this->orderIsPaid($existing),
+                'paid' => $isPaid,
                 'already' => true,
-                'payment_instructions' => $this->orderIsPaid($existing) ? null : $this->paymentInstructions(),
+                'payment_instructions' => $isPaid ? null : $this->paymentInstructions(),
             ];
         }
         // Un paiement PSP ne valide qu'UNE commande : un identifiant de transaction déjà rattaché à la
@@ -909,7 +1109,9 @@ class HfmstorefrontCheckoutModuleFrontController extends HfmStorefrontApiControl
      */
     protected function keepSinglePspPayment(Order $order, $paymentName)
     {
-        $payments = iterator_to_array(OrderPayment::getByOrderReference($order->reference));
+        // Tableau ou collection selon la version : iterator_to_array() n'accepte un tableau qu'à partir de PHP 8.2.
+        $payments = OrderPayment::getByOrderReference($order->reference);
+        $payments = is_array($payments) ? array_values($payments) : iterator_to_array($payments, false);
         if (count($payments) < 2) {
             return;
         }

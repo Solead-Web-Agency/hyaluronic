@@ -20,6 +20,14 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
         if (!$this->cartAccessAllowed($cart)) {
             return ['error' => 'forbidden'];
         }
+        // [15/12/2026] Un panier DÉJÀ COMMANDÉ n'est plus un panier : le site doit repartir d'un panier
+        // neuf. Avant, il était renvoyé tel quel ; après une commande par virement, le client pouvait
+        // revenir au tunnel avec le même panier et le payer par carte (commande GUOVSKESJ du 09/12 :
+        // 95,12 € encaissés chez Viva pour une commande restée « en attente de virement »).
+        // Le front traite « cart_not_found » en vidant son panier ; « ordered » lui en donne la raison.
+        if ((int) Order::getIdByCartId((int) $cart->id) > 0) {
+            return ['error' => 'cart_not_found', 'ordered' => true];
+        }
         $this->syncCartLanguage($cart);
         return $this->cartPayload($cart);
     }
@@ -62,9 +70,19 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
                 if (!$this->isProductOrderable($idProduct, $idAttribute)) {
                     return ['error' => 'out_of_stock'] + $this->cartPayload($cart);
                 }
+                // [15/12/2026] Pack de glace (option du tunnel) : un seul exemplaire par panier.
+                if (HfmIcePack::isIcePack($idProduct)) {
+                    if ($this->productQty($cart, $idProduct, $idAttribute) > 0) {
+                        break;
+                    }
+                    $qty = 1;
+                }
                 $cart->updateQty(max(1, $qty), $idProduct, $idAttribute, false, 'up');
                 break;
             case 'update': // qty = quantité absolue cible
+                if (HfmIcePack::isIcePack($idProduct)) {
+                    $qty = min(1, $qty);
+                }
                 $current = $this->productQty($cart, $idProduct, $idAttribute);
                 $delta = $qty - $current;
                 // On peut diminuer ou retirer un produit désactivé, pas en ajouter.
@@ -137,7 +155,9 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
         $idCart = (int) $this->in('id_cart');
         if ($idCart) {
             $cart = $this->loadCart($idCart);
-            if (Validate::isLoadedObject($cart)) {
+            // [15/12/2026] Panier déjà commandé : on ne le rouvre pas, un panier neuf est créé (son
+            // identifiant et son jeton partent dans la réponse, le front les adopte).
+            if (Validate::isLoadedObject($cart) && !(int) Order::getIdByCartId((int) $cart->id)) {
                 return $cart;
             }
         }
@@ -402,6 +422,8 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
                 'unit_price_incl_tax' => (float) Tools::ps_round($p['price_wt'], 2),
                 'total_excl_tax' => (float) Tools::ps_round($p['total'], 2),
                 'total_incl_tax' => (float) Tools::ps_round($p['total_wt'], 2),
+                // Ligne « pack de glace » : ajoutée par la case à cocher du tunnel (lib/ice_pack.php).
+                'is_ice_pack' => HfmIcePack::isIcePack((int) $p['id_product']),
             ];
         }
 
@@ -437,6 +459,8 @@ class HfmstorefrontCartModuleFrontController extends HfmStorefrontApiController
             'delivery_address' => $deliveryAddress,
             // Produits réservés aux pros : la règle dépend du pays de livraison (lib/pro_rules.php).
             // RPPS seulement là où la règle l'exige (France) ; ailleurs en Europe, déclaration sur l'honneur.
+            // [15/12/2026] Pack de glace : option payante du tunnel (null = non proposée).
+            'ice_pack' => HfmIcePack::option($cart, (int) $this->context->language->id),
             'rpps_required' => $proRule === HfmProRules::RULE_RPPS,
             // [10/12/2026] RPPS du client vérifié dans l'annuaire (règle « rpps » seulement). Lu par les
             // routes de paiement du front : aucun paiement n'est ouvert sans numéro vérifié.

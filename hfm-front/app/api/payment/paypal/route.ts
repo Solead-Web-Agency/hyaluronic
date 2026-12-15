@@ -20,6 +20,11 @@ export async function POST(req: NextRequest) {
   // Montant TTC réel calculé côté serveur (transport inclus si transporteur choisi).
   const cart = await bridgeGet('cart', { id_cart, id_customer: user.id_customer });
   const total = Number(cart?.totals?.total_incl_tax ?? cart?.totals?.products_incl_tax ?? 0);
+  // [15/12/2026] Panier déjà commandé : aucun paiement n'est ouvert dessus. Sans ce contrôle, un client
+  // revenu au tunnel après une commande par virement payait le même panier par carte (GUOVSKESJ, 09/12).
+  if (cart?.ordered) {
+    return NextResponse.json({ error: 'cart_ordered' }, { status: 409 });
+  }
   if (total <= 0) return NextResponse.json({ error: 'empty_cart' }, { status: 400 });
   // Produit retiré de la vente ou interdit dans le pays de livraison : aucun paiement n'est ouvert.
   if (Array.isArray(cart?.blocked_products) && cart.blocked_products.length) {
