@@ -39,7 +39,7 @@ export default function QuickView() {
             {ref ? <span style={{ fontSize: '12.5px', color: '#8A8170' }}>{to('reference', { reference: ref })}</span> : null}
           </div>
           {!canBuyStatus(p.stock) ? (
-            <button disabled style={{ width: '100%', marginTop: '22px', height: '50px', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '14.5px', fontWeight: 600, color: '#6E7585', background: 'rgba(242,240,234,.7)', border: '1px solid rgba(226,222,207,.9)', borderRadius: '999px', cursor: 'default' }}>{tp('notifyOnReturn')}</button>
+            <button disabled style={{ width: '100%', marginTop: '22px', height: '50px', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '14.5px', fontWeight: 600, color: '#6E7585', background: 'rgba(242,240,234,.7)', border: '1px solid rgba(226,222,207,.9)', borderRadius: '999px', cursor: 'default' }}>{tp('unavailableBadge')}</button>
           ) : (
             <button onClick={() => { addToCart({ id: p.id }); closeQuick(); }} style={{ width: '100%', marginTop: '22px', height: '50px', fontFamily: "'Hanken Grotesk',sans-serif", fontSize: '14.5px', fontWeight: 600, color: '#fff', background: 'linear-gradient(135deg,rgba(150,206,75,.95),rgba(116,176,51,.92))', border: '1px solid rgba(255,255,255,.42)', boxShadow: '0 12px 26px -10px rgba(116,176,51,.55)', backdropFilter: 'blur(8px) saturate(140%)', WebkitBackdropFilter: 'blur(8px) saturate(140%)', borderRadius: '999px', cursor: 'pointer', transition: 'background .2s ease' }}>{tc('addToCart')}</button>
           )}

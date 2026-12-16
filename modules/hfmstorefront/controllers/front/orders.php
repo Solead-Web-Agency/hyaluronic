@@ -28,7 +28,8 @@ class HfmstorefrontOrdersModuleFrontController extends HfmStorefrontApiControlle
         $out = [];
         foreach ((array) $rows as $r) {
             $order = new Order((int) $r['id_order']);
-            $state = new OrderState((int) $order->current_state, $idLang);
+            // État vu par le client : jamais « En attente de réapprovisionnement » (customerVisibleState).
+            $state = $this->customerVisibleState($order, $idLang);
             $out[] = [
                 'id_order' => (int) $r['id_order'],
                 'reference' => $order->reference,
@@ -50,7 +51,8 @@ class HfmstorefrontOrdersModuleFrontController extends HfmStorefrontApiControlle
             return ['error' => 'order_not_found'];
         }
         $idLang = (int) $this->context->language->id;
-        $state = new OrderState((int) $order->current_state, $idLang);
+        // État vu par le client : jamais « En attente de réapprovisionnement » (customerVisibleState).
+        $state = $this->customerVisibleState($order, $idLang);
 
         $products = [];
         foreach ($order->getProducts() as $p) {

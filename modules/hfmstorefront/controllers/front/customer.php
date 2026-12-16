@@ -87,7 +87,8 @@ class HfmstorefrontCustomerModuleFrontController extends HfmStorefrontApiControl
             return $notFound;
         }
         $idLang = (int) $this->context->language->id;
-        $state = new OrderState((int) $order->current_state, $idLang);
+        // État vu par le client : jamais « En attente de réapprovisionnement » (customerVisibleState).
+        $state = $this->customerVisibleState($order, $idLang);
         $carrier = $order->id_carrier ? new Carrier((int) $order->id_carrier, $idLang) : null;
         $tracking = trim((string) $order->getShippingNumber());
         if ($tracking === '') {

@@ -322,6 +322,27 @@ abstract class HfmStorefrontApiController extends ModuleFrontController
      * 9 à 13 chiffres, chiffres uniquement. La validité réelle est confirmée en back-office
      * (annotation sur la commande, aidée par le rapprochement au registre).
      */
+    /**
+     * [16/12/2026] État d'une commande TEL QUE LE CLIENT LE VOIT (liste et détail de ses commandes, page
+     * de suivi). Demande du client : « quand le produit est en rupture de stock il ne faut pas notifier
+     * le client ». Les états « En attente de réapprovisionnement » restent ceux de la commande et
+     * l'équipe les voit en back-office ; le client, lui, voit l'état de paiement correspondant :
+     * « Paiement accepté », ou l'attente du virement / du chèque si la commande n'est pas payée.
+     */
+    protected function customerVisibleState(Order $order, $idLang)
+    {
+        $id = (int) $order->current_state;
+        if ($id > 0 && $id === (int) Configuration::get('PS_OS_OUTOFSTOCK_PAID')) {
+            $id = (int) Configuration::get('PS_OS_PAYMENT') ?: $id;
+        } elseif ($id > 0 && $id === (int) Configuration::get('PS_OS_OUTOFSTOCK_UNPAID')) {
+            $shown = preg_match('/ch[eèé]que|check/iu', (string) $order->payment)
+                ? (int) Configuration::get('PS_OS_CHEQUE')
+                : (int) Configuration::get('PS_OS_BANKWIRE');
+            $id = $shown ?: $id;
+        }
+        return new OrderState($id, (int) $idLang);
+    }
+
     protected function isValidRpps($rpps)
     {
         $rpps = preg_replace('/\s+/', '', (string) $rpps);

@@ -239,7 +239,7 @@ $sql = "SELECT c.id_cart, c.id_customer, c.id_lang, cu.email, cu.id_customer AS 
 if ($ONLY_CART) $sql = str_replace("ORDER BY", "AND c.id_cart=".$ONLY_CART." ORDER BY", $sql);
 $carts = Db::getInstance()->executeS($sql);
 
-$stats = ['scanned'=>0,'sent'=>0,'converted'=>0,'skipped'=>0];
+$stats = ['scanned'=>0,'sent'=>0,'converted'=>0,'skipped'=>0,'rupture'=>0];
 $doneCustomers = [];
 foreach ($carts as $row) {
     $stats['scanned']++;
@@ -279,6 +279,21 @@ foreach ($carts as $row) {
     // panier ne doit pas charger ses produits avant le choix de la langue du mail, plus bas.)
     if (!(int)Db::getInstance()->getValue("SELECT COUNT(*) FROM {$prefix}cart_product cp JOIN {$prefix}product_shop ps ON ps.id_product = cp.id_product AND ps.id_shop = " . (int)$cart->id_shop . " AND ps.active = 1 AND ps.available_for_order = 1 WHERE cp.id_cart = $id_cart")) {
         $stats['skipped']++; continue;
+    }
+
+    // [16/12/2026] Un produit du panier est en RUPTURE DE STOCK : pas de relance (demande du client :
+    // « quand le produit est en rupture de stock il ne faut pas notifier le client »). Seuls comptent
+    // les produits encore en vente (les autres sont déjà retirés du mail). Rien n'est marqué : le panier
+    // sera relancé plus tard s'il est toujours abandonné quand le stock est revenu.
+    $outOfStock = [];
+    foreach ((array)Db::getInstance()->executeS("SELECT cp.id_product, cp.id_product_attribute FROM {$prefix}cart_product cp JOIN {$prefix}product_shop ps ON ps.id_product = cp.id_product AND ps.id_shop = " . (int)$cart->id_shop . " AND ps.active = 1 AND ps.available_for_order = 1 WHERE cp.id_cart = $id_cart") as $line) {
+        if ((int)StockAvailable::getQuantityAvailableByProduct((int)$line['id_product'], (int)$line['id_product_attribute'], (int)$cart->id_shop) <= 0) {
+            $outOfStock[] = (int)$line['id_product'];
+        }
+    }
+    if ($outOfStock && !$TEST) {
+        if ($DRY) echo "[rupture] panier $id_cart non relancé : produit(s) " . implode(',', $outOfStock) . " en rupture\n";
+        $stats['skipped']++; $stats['rupture']++; continue;
     }
 
     // état du suivi
@@ -371,4 +386,4 @@ foreach ($carts as $row) {
     if ($TEST && $stats['sent'] >= 1) break; // en test : un seul
 }
 
-echo "\n=== Scannés: {$stats['scanned']} | Envoyés: {$stats['sent']} | Convertis: {$stats['converted']} | Ignorés: {$stats['skipped']} ===\n";
+echo "\n=== Scannés: {$stats['scanned']} | Envoyés: {$stats['sent']} | Convertis: {$stats['converted']} | Ignorés: {$stats['skipped']} (dont en rupture de stock : {$stats['rupture']}) ===\n";

@@ -62,14 +62,6 @@ export default function ProductCard({ product }: { product: Card }) {
     t.current = setTimeout(() => setAdded(false), 1400);
   };
 
-  // Produit en rupture : on N'AJOUTE PAS au panier (juste un retour visuel "alerte enregistrée").
-  const [notified, setNotified] = useState(false);
-  const onNotify = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    e.preventDefault();
-    setNotified(true);
-  };
-
   const onQuick = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
@@ -337,9 +329,12 @@ export default function ProductCard({ product }: { product: Card }) {
             </button>
           )
         ) : (
+          // [16/12/2026] Produit indisponible : bouton inactif « Indisponible ». Avant, un bouton
+          // « M'alerter au retour » affichait « Alerte enregistrée » sans rien enregistrer ; le client
+          // ne veut pas que l'on notifie en cas de rupture.
           <button
-            onClick={onNotify}
-            disabled={notified}
+            disabled
+            onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
             className="hfm-pcard-cta"
             style={{
               marginTop: '11px',
@@ -348,15 +343,15 @@ export default function ProductCard({ product }: { product: Card }) {
               fontSize: '12.5px',
               fontWeight: 600,
               letterSpacing: '.02em',
-              color: notified ? '#3F7256' : '#6E7585',
+              color: '#6E7585',
               background: 'rgba(242,240,234,.6)',
               border: '1px solid rgba(226,222,207,.8)',
               borderRadius: '999px',
               padding: '11px 12px',
-              cursor: notified ? 'default' : 'pointer',
+              cursor: 'default',
             }}
           >
-            {notified ? tp('notifyRegistered') : tp('notifyOnReturn')}
+            {tp('unavailableBadge')}
           </button>
         )}
       </div>
