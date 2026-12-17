@@ -121,7 +121,8 @@
 <script>
 $(document).ready(function(){
 	hideOtherLanguage({$defaultFormLanguage});
-	$(".copyNiceUrl").live('keyup change',function(e){
+	{* [HFM 17/12/2026] .live() n'existe plus dans jQuery 3 (PrestaShop 9) *}
+	$(document).on('keyup change', '.copyNiceUrl', function(e){
 		if(!isArrowKey(e))
 			return copyNiceUrl();
 	});

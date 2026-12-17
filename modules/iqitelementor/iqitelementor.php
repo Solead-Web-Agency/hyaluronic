@@ -675,12 +675,30 @@ class IqitElementor extends Module implements WidgetInterface
 
     public function checkEnvironment()
     {
+        // [HFM 17/12/2026] PrestaShop 9 : la connexion au back-office passe par Symfony et le cookie
+        // « psAdmin » ne contient plus l'employé ni son mot de passe : l'aperçu de l'éditeur était
+        // toujours refusé. On s'appuie alors sur le jeton de l'aperçu (déjà vérifié par l'appelant :
+        // dérivé de la clé secrète de la boutique et de l'identifiant de l'employé) et sur un employé actif.
+        if (version_compare(_PS_VERSION_, '9.0.0', '>=')) {
+            $idEmployee = (int) Tools::getValue('id_employee');
+            return $idEmployee > 0
+                && Tools::getValue('iqit_fronteditor_token') === $this->getFrontEditorToken()
+                && (bool) Db::getInstance()->getValue('SELECT active FROM `' . _DB_PREFIX_ . 'employee` WHERE id_employee = ' . $idEmployee);
+        }
         $cookie = new Cookie('psAdmin', '', (int)Configuration::get('PS_COOKIE_LIFETIME_BO'));
         return isset($cookie->id_employee) && isset($cookie->passwd) && Employee::checkPassword($cookie->id_employee, $cookie->passwd);
     }
 
     public function getFrontEditorToken()
     {
+        // [HFM 17/12/2026] PrestaShop 9 : Tools::getAdminToken() renvoie le jeton de session Symfony du
+        // back-office, impossible à recalculer côté boutique (l'aperçu était refusé). On calcule le même
+        // jeton qu'en PrestaShop 1.7 : empreinte de « nom du module + onglet + employé » avec la clé secrète.
+        if (version_compare(_PS_VERSION_, '9.0.0', '>=')) {
+            return Tools::hash($this->name . (int) Tab::getIdFromClassName($this->name)
+                . (is_object(Context::getContext()->employee) && (int) Context::getContext()->employee->id
+                    ? (int) Context::getContext()->employee->id : (int) Tools::getValue('id_employee')));
+        }
         return Tools::getAdminToken($this->name.(int)Tab::getIdFromClassName($this->name)
             .(is_object(Context::getContext()->employee) ? (int)Context::getContext()->employee->id :
                 Tools::getValue('id_employee')));

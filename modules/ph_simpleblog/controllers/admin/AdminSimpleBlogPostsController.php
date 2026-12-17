@@ -922,6 +922,11 @@ class AdminSimpleBlogPostsController extends ModuleAdminController
         $this->assignGroupsToPost();
 
         $post = parent::processAdd();
+        // [HFM 17/12/2026] Formulaire invalide (titre, adresse…) : PrestaShop renvoie false et affiche les
+        // erreurs. Le module continuait comme si l'article existait : page d'erreur sous PHP 8.
+        if (!$post || !Validate::isLoadedObject($post)) {
+            return $post;
+        }
 
         $post->cover = $this->handlePostImage($post->id, 'cover');
         $post->featured = $this->handlePostImage($post->id, 'featured');

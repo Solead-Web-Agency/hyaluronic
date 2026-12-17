@@ -150,7 +150,7 @@ class Hfmstorefront extends PaymentModule
     {
         $this->ensureVivaTab();
         // + hooks fonctionnels ajoutés après l'installation (règles de prix par pays/groupe).
-        foreach (array_merge($this->purgeHooks(), ['actionProductPriceCalculation', 'actionSetInvoice', 'displayInvoiceLegalFreeText', 'displayPDFOrderSlip', 'actionDispatcherBefore', 'displayAdminOrderMain']) as $hook) {
+        foreach (array_merge($this->purgeHooks(), ['actionProductPriceCalculation', 'actionSetInvoice', 'displayInvoiceLegalFreeText', 'displayPDFOrderSlip', 'actionDispatcherBefore', 'displayAdminOrderMain', 'actionObjectSimpleBlogPostAddBefore', 'actionObjectSimpleBlogPostUpdateBefore']) as $hook) {
             if (!$this->isRegisteredInHook($hook)) {
                 $this->registerHook($hook);
             }
@@ -175,7 +175,11 @@ class Hfmstorefront extends PaymentModule
      */
     public function hookActionDispatcherBefore($params)
     {
-        if ((int) ($params['controller_type'] ?? 0) !== Dispatcher::FC_FRONT || php_sapi_name() === 'cli') {
+        // [17/12/2026] Pages publiques du module de blog (réactivé pour son éditeur en back-office) :
+        // elles ne doivent pas être servies sur le domaine du back (contenu en double) -> blog du site.
+        $blogModulePage = (int) ($params['controller_type'] ?? 0) === Dispatcher::FC_MODULE
+            && Tools::getValue('module') === 'ph_simpleblog';
+        if (((int) ($params['controller_type'] ?? 0) !== Dispatcher::FC_FRONT && !$blogModulePage) || php_sapi_name() === 'cli') {
             return;
         }
         if ((string) Configuration::get('HFM_NATIVE_REDIRECT') === '0') {
@@ -197,7 +201,7 @@ class Hfmstorefront extends PaymentModule
         }
         header('Cache-Control: no-store');
         header('X-Robots-Tag: noindex, nofollow');
-        header('Location: ' . $front . $this->nativePageToFrontPath($controller), true, 302);
+        header('Location: ' . $front . ($blogModulePage ? '/blog' : $this->nativePageToFrontPath($controller)), true, 302);
         exit;
     }
 
@@ -395,6 +399,46 @@ class Hfmstorefront extends PaymentModule
     public function hookActionObjectCmsDeleteAfter($params)
     {
         $this->purge([HfmCache::TAG_CONTENT]);
+    }
+
+    /**
+     * [17/12/2026] Verrou « brouillon » du profil « Blog » (compte de l'assistant de Maurice, demande du
+     * 16/12) : ses articles attendent la validation de Maurice. Un compte de ce profil ne peut ni publier
+     * ni dépublier : un nouvel article est créé désactivé (brouillon, invisible sur le site), et un
+     * article existant garde son état (publié ou non) quoi qu'indique le formulaire.
+     * Les autres profils (administrateurs) ne sont pas concernés.
+     */
+    protected function isBlogDraftOnlyEmployee()
+    {
+        $employee = Context::getContext()->employee;
+        if (!$employee || !Validate::isLoadedObject($employee)) {
+            return false;
+        }
+        $idProfile = (int) Db::getInstance()->getValue(
+            'SELECT id_profile FROM `' . _DB_PREFIX_ . 'profile_lang` WHERE name = \'Blog\'',
+            false
+        );
+        return $idProfile > 0 && (int) $employee->id_profile === $idProfile;
+    }
+
+    public function hookActionObjectSimpleBlogPostAddBefore($params)
+    {
+        if (isset($params['object']) && $this->isBlogDraftOnlyEmployee()) {
+            $params['object']->active = 0;
+        }
+    }
+
+    public function hookActionObjectSimpleBlogPostUpdateBefore($params)
+    {
+        if (!isset($params['object']) || !$this->isBlogDraftOnlyEmployee()) {
+            return;
+        }
+        $id = (int) $params['object']->id;
+        $current = Db::getInstance()->getValue(
+            'SELECT active FROM `' . _DB_PREFIX_ . 'simpleblog_post` WHERE id_simpleblog_post = ' . $id,
+            false
+        );
+        $params['object']->active = $current === false ? 0 : (int) $current;
     }
 
     /** Article ou catégorie de blog (ph_simpleblog) modifié -> liste + article. */

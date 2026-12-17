@@ -30,13 +30,25 @@ class IqitElementorEditorController  extends ModuleAdminController
     public function initContent(){
         $this->setMedia();
         $this->initHeader();
+        // [HFM 17/12/2026] PrestaShop 9 rend les anciens contrôleurs dans sa propre mise en page et
+        // n'appelle plus display() : l'éditeur, qui est une page plein écran à part, restait vide.
+        // On sort donc la page de l'éditeur directement (hors requêtes ajax, traitées à part).
+        if (version_compare(_PS_VERSION_, '9.0.0', '>=') && !Tools::getValue('ajax')) {
+            $this->display();
+            exit;
+        }
     }
     public function setMedia($isNewTheme = false){
 
 
         $is_177 = (version_compare(_PS_VERSION_, '1.7.7.0', '>=') === true) ? true : false;
 
-        if($is_177){
+        // [HFM 17/12/2026] PrestaShop 9 : les fichiers jQuery de PS 1.7.7 n'existent plus.
+        if (version_compare(_PS_VERSION_, '9.0.0', '>=')) {
+            $this->addJs(_PS_JS_DIR_ . 'jquery/jquery-3.7.1.min.js');
+            $this->addJs(_PS_JS_DIR_ . 'jquery/jquery-migrate-3.4.0.min.js');
+            $this->addJs(_MODULE_DIR_ . 'iqitelementor/views/js/hfm-ps9-compat.js');
+        } elseif($is_177){
             $this->addJs(_PS_JS_DIR_ . 'jquery/jquery-3.4.1.min.js');
             $this->addJs(_PS_JS_DIR_ . 'jquery/jquery-migrate-3.1.0.min.js');
             // implement $.browser object and live method, that has been removed since jquery 1.9
@@ -316,6 +328,15 @@ class IqitElementorEditorController  extends ModuleAdminController
             'baseDir' => __PS_BASE_URI__.basename(_PS_ADMIN_DIR_).'/',
             'pluginContent' => $output,
         ));
+        // [HFM 17/12/2026] PrestaShop 9 ne transmet plus les styles et scripts au modèle (c'était fait par
+        // la mise en page historique du back-office) : on les passe nous-mêmes.
+        if (version_compare(_PS_VERSION_, '9.0.0', '>=')) {
+            $this->context->smarty->assign(array(
+                'css_files' => $this->css_files,
+                'js_files' => array_values(array_unique($this->js_files)),
+                'js_inline' => array(),
+            ));
+        }
 
         $this->smartyOutputContent(_PS_MODULE_DIR_ .'/iqitelementor/views/templates/admin/adminiqitelementor.tpl');
     }

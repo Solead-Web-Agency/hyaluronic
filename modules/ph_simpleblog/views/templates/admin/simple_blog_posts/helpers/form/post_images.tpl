@@ -116,7 +116,7 @@
         }
 
 
-        $('.delete_post_image').die().live('click', function(e)
+        $(document).off('click', '.delete_post_image').on('click', '.delete_post_image', function(e)
         {
             e.preventDefault();
             id = $(this).parent().parent().attr('id');
